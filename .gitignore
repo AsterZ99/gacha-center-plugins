@@ -1,0 +1,17 @@
+node_modules/
+dist/
+lib/
+build/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+
+# Python bytecode from scripts/generate-assets.py
+__pycache__/
+*.py[cod]
+
+# Local scratch output
+.npm-cache/
+*.log

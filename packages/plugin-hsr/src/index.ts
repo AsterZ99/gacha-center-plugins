@@ -1,0 +1,201 @@
+// 官方插件包：崩坏：星穹铁道（gacha core；event 用 BWiki 活动一览）。
+// P10：BWiki 当前活动一览改成筛选式表格，core 旧解析器返回 nomatch；这里解析 text API 的行结构。
+import {
+  definePluginModule,
+  defineSideCollector,
+  type CollectorContext,
+  type CollectorItem,
+  type GamePlugin,
+} from '@gacha-center/plugin-sdk';
+
+const WIKI_URL = 'https://wiki.biligame.com/sr/api.php?action=parse&page=%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88&prop=text&format=json&formatversion=2';
+const TZ = 'Asia/Shanghai';
+
+function htmlText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?(?:p|div|br|li|tr|h[1-6]|section|article|blockquote|figure|figcaption|table|thead|tbody|ul|ol|dl|dt|dd)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\r/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n')
+    .trim();
+}
+
+function hashTitle(title: string): string {
+  let h = 5381;
+  for (const ch of title) h = ((h << 5) + h + ch.codePointAt(0)!) >>> 0;
+  return h.toString(16);
+}
+
+function parseDate(text: string): number | null {
+  const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})$/.exec(text.trim());
+  if (!m) return null;
+  return Date.parse(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}T${m[4].padStart(2, '0')}:${m[5]}:00+08:00`);
+}
+
+/** BWiki 活动行：起始行（可能是“4.8版本更新后~”）、结束行、标题行、类型行… */
+export function parseHsrWikiEvents(html: string, now = Date.now()): CollectorItem[] {
+  const lines = htmlText(html).split('\n').map((line) => line.trim()).filter(Boolean);
+  const startRe = /^(?:\d+(?:\.\d+)?版本更新后|\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2})\s*[~～]$/;
+  const endRe = /^\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}$/;
+  const items: CollectorItem[] = [];
+  for (let i = 0; i + 3 < lines.length; i++) {
+    const startLine = lines[i];
+    const endLine = lines[i + 1];
+    const title = lines[i + 2];
+    if (!startRe.test(startLine) || !endRe.test(endLine) || !title.startsWith('「')) continue;
+    const endTs = parseDate(endLine);
+    if (endTs == null || endTs < now - 30 * 86_400_000) continue;
+    const startTs = startLine.includes('版本更新后') ? null : parseDate(startLine.replace(/[~～]$/, ''));
+    items.push({
+      // BWiki 活动行没有真实公告 ID：不伪造稳定 ID，交给核心按标题+窗口严格匹配/待核对。
+      sourceNamespace: 'bwiki-sr-activity',
+      noticeId: null,
+      itemId: null,
+      title,
+      startTs,
+      endTs,
+      startsConfidence: startTs == null ? 'unknown' : 'exact',
+      endsConfidence: 'exact',
+      tz: TZ,
+      raw: `${startLine} / ${endLine}`,
+      category: '活动',
+    });
+  }
+  return items;
+}
+
+export async function fetchHsrEventItems(fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<CollectorItem[]> {
+  const response = await fetchImpl(WIKI_URL, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`hsr-wiki-http-${response.status}`);
+  const body = await response.json() as { parse?: { text?: string } };
+  if (!body.parse?.text) throw new Error('hsr-wiki-empty');
+  return parseHsrWikiEvents(body.parse.text, now);
+}
+
+export const plugin: GamePlugin = {
+  "id": "hsr",
+  "contractVersion": 1,
+  "games": [
+    {
+      "id": "hsr",
+      "title": "崩坏：星穹铁道"
+    }
+  ],
+  "servers": [
+    {
+      "id": "hsr",
+      "gameId": "hsr",
+      "regionLabel": "国服",
+      "timezone": "Asia/Shanghai"
+    }
+  ],
+  "sources": [
+    {
+      "id": "hsr:gacha",
+      "serverId": "hsr",
+      "kind": "gacha",
+      "trust": "official",
+      "label": "官方公告",
+      "collector": {
+        "kind": "core",
+        "ref": "gacha-calendar-core"
+      },
+      "url": "https://api-takumi-static.mihoyo.com/content_v2_user/app/a1b1d8f9d1f6a2b1/getContentList?iChanId=257"
+    },
+    {
+      "id": "hsr:event",
+      "serverId": "hsr",
+      "kind": "wiki",
+      "trust": "community",
+      "label": "Bwiki 活动一览",
+      "collector": {
+        "kind": "custom",
+        "ref": "hsr-bwiki-event"
+      },
+      "url": "https://wiki.biligame.com/sr/api.php?action=parse&page=%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88&prop=text&format=json&formatversion=2"
+    }
+  ],
+  "config": [
+    {
+      "id": "source:hsr:gacha",
+      "label": "采集 官方公告（hsr:gacha）",
+      "type": "boolean",
+      "defaultValue": true,
+      "description": "来源开关（服务端偏好）；关闭只影响入库"
+    },
+    {
+      "id": "source:hsr:event",
+      "label": "采集 Bwiki 活动一览（hsr:event）",
+      "type": "boolean",
+      "defaultValue": true,
+      "description": "来源开关（服务端偏好）；关闭只影响入库"
+    }
+  ],
+  "recurringTasks": [
+    {
+      "id": "hsr-echo-of-war",
+      "gameServerId": "hsr",
+      "label": "历战余响",
+      "subtitle": "每周奖励",
+      "cadence": "weekly",
+      "rule": {
+        "kind": "weekly",
+        "weekday": 1
+      },
+      "trust": "community",
+      "note": "每周一 04:00 重置。"
+    },
+    {
+      "id": "hsr-simulated-universe",
+      "gameServerId": "hsr",
+      "label": "模拟宇宙 / 差分宇宙",
+      "subtitle": "每周积分",
+      "cadence": "weekly",
+      "rule": {
+        "kind": "weekly",
+        "weekday": 1
+      },
+      "trust": "community",
+      "note": "每周一 04:00 重置周积分与奖励。"
+    },
+    {
+      "id": "hsr-golden-rotation",
+      "gameServerId": "hsr",
+      "label": "逐光捡金轮换",
+      "subtitle": "末日幻影 / 虚构叙事 / 混沌回忆",
+      "cadence": "custom",
+      "rule": {
+        "kind": "interval",
+        "days": 14,
+        "anchor": "2026-11-16T04:00:00+08:00"
+      },
+      "trust": "community",
+      "note": "三种高难玩法每两周轮换；以 2026-11-16 末日幻影档期为锚点。"
+    }
+  ],
+  "theme": {
+    "iconUrl": "/api/v1/plugin-assets/hsr/game-icons/hsr.png",
+    "backgroundUrl": "/api/v1/plugin-assets/hsr/game-themes/hsr.jpg",
+    "brandColor": "#7A4A5A"
+  }
+};
+
+export const hsrEventCollector = defineSideCollector({
+  id: 'hsr-bwiki-event',
+  gameServerId: 'hsr',
+  side: 'event',
+  async collect(context: CollectorContext) {
+    const items = await fetchHsrEventItems(context.fetch, context.now());
+    return items.length > 0 ? { items } : { items, fail: { kind: 'nomatch', reason: 'BWiki 活动一览暂无当前活动' } };
+  },
+});
+
+export const pluginModule = definePluginModule({ plugin, collectors: [hsrEventCollector] });

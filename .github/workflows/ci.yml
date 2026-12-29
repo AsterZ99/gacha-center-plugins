@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: typecheck / build / test / assets / pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.5.2
+
+      # Node version comes from .nvmrc so CI matches the core checkout (Node 26).
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Pillow (original asset generator dependency)
+        run: python3 -m pip install --no-cache-dir pillow
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test
+
+      # Checked-in binaries are compared against the recorded sha256 manifest,
+      # not regenerated: PNG/JPEG bytes depend on the Pillow / zlib / libjpeg
+      # build, so byte-for-byte reproduction is only asserted on the machine
+      # that generated `assets.sha256` (see docs/assets.md). The contract check
+      # (paths, formats, sizes) is encoder-independent and always runs.
+      - name: Verify checked-in assets
+        run: |
+          python3 scripts/generate-assets.py --check-hashes assets.sha256
+          node scripts/verify-plugin-assets.mjs
+
+      - name: Pack all official plugin tarballs
+        run: node scripts/pack-official.mjs --clean
+
+      - name: Upload packed plugins
+        uses: actions/upload-artifact@v4
+        with:
+          name: official-plugins
+          path: dist/official-plugins/*.tgz
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,39 @@
+{
+  "name": "@gacha-center/plugin-kedr",
+  "version": "0.1.0-phase1",
+  "private": true,
+  "type": "module",
+  "description": "官方插件：雪松",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "assets",
+    "README.md"
+  ],
+  "gachaCenter": {
+    "pluginId": "kedr",
+    "assetsDir": "assets"
+  },
+  "peerDependencies": {
+    "@gacha-center/plugin-sdk": "0.1.0-phase1"
+  },
+  "devDependencies": {
+    "@gacha-center/plugin-sdk": "file:../../vendor/gacha-center-plugin-sdk-0.1.0-phase1.tgz",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "license": "MIT"
+}
