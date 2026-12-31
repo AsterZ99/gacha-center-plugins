@@ -1,6 +1,6 @@
 {
   "name": "@gacha-center/plugin-azur-lane",
-  "version": "0.1.0-phase1c",
+  "version": "0.1.0-phase1d",
   "private": true,
   "type": "module",
   "description": "官方插件：碧蓝航线",

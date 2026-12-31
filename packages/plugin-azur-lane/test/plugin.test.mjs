@@ -46,8 +46,14 @@ describe('plugin-azur-lane 官方包', () => {
 | {{#invoke: 舰娘图标|仅带框头像|诺曼底}}
 | '''名称'''：{{#invoke: 舰娘图标|仅文字|诺曼底|文字上色=3}}<br />'''获取方式'''：<span style="color:forestgreen;">限时建造</span>
 |}`;
+    const expiredPage = `{{活动计时|海域活动|2026/11/01 16:00|2026/11/30 23:59}}
+{| class="shipinfo"
+| {{#invoke: 舰娘图标|仅带框头像|旧角色}}
+| '''名称'''：{{#invoke: 舰娘图标|仅文字|旧角色|文字上色=3}}<br />'''获取方式'''：<span style="color:forestgreen;">限时建造</span>
+|}`;
     const recent = [
       ...Array.from({ length: 150 }, (_, i) => ({ title: `建造模拟器/限时建造/存档区/2025.01.${String((i % 28) + 1).padStart(2, '0')}` })),
+      { title: '碧蓝海事局旧活动活动专题' },
       { title: '碧蓝海事局致我的主角活动专题' },
     ];
     const requested = [];
@@ -60,6 +66,9 @@ describe('plugin-azur-lane 官方包', () => {
       if (u.includes('action=parse') && decodeURIComponent(u).includes('致我的主角')) {
         return Promise.resolve({ ok: true, json: async () => ({ parse: { wikitext: activePage } }) });
       }
+      if (u.includes('action=parse') && decodeURIComponent(u).includes('旧活动')) {
+        return Promise.resolve({ ok: true, json: async () => ({ parse: { wikitext: expiredPage } }) });
+      }
       if (u.includes('action=parse')) {
         return Promise.resolve({ ok: true, json: async () => ({ parse: { wikitext: oldArchive } }) });
       }
@@ -71,6 +80,7 @@ describe('plugin-azur-lane 官方包', () => {
     assert.equal(items[0].startTs, Date.parse('2026-12-16T16:00:00+08:00'));
     assert.equal(items[0].endTs, Date.parse('2027-01-07T23:59:00+08:00'));
     assert.ok(requested.some((u) => u.includes('rclimit=500')), '最近变更必须放宽到 500 条');
+    assert.ok(requested.some((u) => decodeURIComponent(u).includes('旧活动')), '应先尝试最近编辑的旧专题，但不得返回过期卡池');
   });
 
   it('官网公告聚合多篇维护公告：跨公告长档活动不丢，结束“维护”不误读下一句 00:00', async () => {
@@ -82,9 +92,11 @@ describe('plugin-azur-lane 官方包', () => {
     const details = {
       202: `亲爱的指挥官：司令部将于12月24日10:00~16:00对以下港区进行改造建设。一、内容新增
         6.开启限时活动「铃音寄语」，活动时间2026年12月24日维护后~2026年12月30日23:59；
-        7.开启限时活动「冬日贺卡与心愿」，活动时间2026年12月24日维护后~2027年1月7日维护；
+      7.开启限时活动「冬日贺卡与心愿」，活动时间2026年12月24日维护后~2027年1月7日维护；
         8.「JUUs动态」开启，活动时间2026年12月24日维护后~2027年1月8日维护；
+        9.开启限时活动「仅日期结束」，活动时间2026年12月24日10:00~2027年1月7日；
         10.开启限时复刻活动「限界挑战：摩羯座」，活动时间2027年1月1日00:00~2027年1月31日23:59
+        11.开启限时活动「跨年活动」，活动时间1月1日00:00~1月10日23:59；
         指挥官等级达到80级以后可进行「限界挑战」挑战。`,
       201: `亲爱的指挥官：司令部将于12月16日10:00~16:00对以下港区进行改造建设。一、内容新增
         9.开启限时活动「出发！旅行车队」，活动时间2026年12月16日维护后~2027年1月7日维护 12月22日每日00:00开放一回新游戏，总计7回，活动期间完成任务可获得奖励。
@@ -100,7 +112,7 @@ describe('plugin-azur-lane 官方包', () => {
     };
     const items = await fetchHlEventItems(fetchImpl, now);
     const byTitle = new Map(items.map((item) => [item.title, item]));
-    assert.deepEqual([...byTitle.keys()].sort(), ['JUUs动态', '世界巡游', '冬日贺卡与心愿', '出发！旅行车队', '限界挑战：摩羯座'].sort(), '同名 JUUs 只保留新公告；已结束的铃音寄语不返回');
+    assert.deepEqual([...byTitle.keys()].sort(), ['JUUs动态', '世界巡游', '冬日贺卡与心愿', '出发！旅行车队', '限界挑战：摩羯座', '仅日期结束', '跨年活动'].sort(), '同名 JUUs 只保留新公告；已结束的铃音寄语不返回');
     assert.equal(byTitle.get('JUUs动态').endTs, Date.parse('2027-01-08T10:00:00+08:00'));
     assert.equal(byTitle.get('冬日贺卡与心愿').startTs, Date.parse('2026-12-24T16:00:00+08:00'));
     assert.equal(byTitle.get('冬日贺卡与心愿').startsConfidence, 'inferred');
@@ -113,5 +125,99 @@ describe('plugin-azur-lane 官方包', () => {
     const capricorn = byTitle.get('限界挑战：摩羯座');
     assert.equal(capricorn.startTs, Date.parse('2027-01-01T00:00:00+08:00'));
     assert.equal(capricorn.endTs, Date.parse('2027-01-31T23:59:00+08:00'));
+    const dateOnly = byTitle.get('仅日期结束');
+    assert.equal(dateOnly.endTs, Date.parse('2027-01-07T23:59:00+08:00'));
+    assert.equal(dateOnly.endsConfidence, 'unknown', '仅给日期的结束不得标 exact 触发精确提醒');
+    const crossYear = byTitle.get('跨年活动');
+    assert.equal(crossYear.startTs, Date.parse('2027-01-01T00:00:00+08:00'), '12 月公告的 1 月活动必须落到次年');
+    assert.equal(crossYear.endTs, Date.parse('2027-01-10T23:59:00+08:00'));
+  });
+
+  it('官网公告标题：嵌套引号不被截断，无引号活动不沿用上一条标题', async () => {
+    const now = Date.parse('2026-12-31T14:00:00+08:00');
+    const post = { id: '401', title: '2026维护公告（2026年12月24日10:00）', displayTime: '2026-12-24 10:00:00' };
+    const content = `司令部将于12月24日10:00~16:00对以下港区进行改造建设。
+      1.开启限时活动「联动「星」庆典」，活动时间2026年12月24日维护后~2027年1月7日维护；
+      2.新增玩法 舰船演练，活动时间2026年12月24日10:00~2027年1月5日23:59；`;
+    const fetchImpl = (url) => {
+      const u = String(url);
+      if (u.includes('news/list')) return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: [post] }) });
+      return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: { ...post, content } }) });
+    };
+    const items = await fetchHlEventItems(fetchImpl, now);
+    assert.deepEqual(items.map((item) => item.title).sort(), ['联动「星」庆典', '舰船演练'].sort());
+    const nested = items.find((item) => item.title.includes('联动'));
+    assert.equal(nested.title, '联动「星」庆典');
+    assert.equal(nested.raw, '2026年12月24日维护后 ~ 2027年1月7日维护');
+  });
+
+  it('长期活动按窗口回溯（120 天）：1 月 25 日仍能看到 11 月 24 日公告的「世界巡游」', async () => {
+    const now = Date.parse('2027-01-25T14:00:00+08:00');
+    const posts = [
+      { id: '501', title: '2027维护公告（2027年1月22日10:00）', displayTime: '2027-01-22 10:00:00' },
+      { id: '500', title: '2026维护公告（2026年11月24日10:00）', displayTime: '2026-11-24 10:00:00' },
+    ];
+    const details = {
+      501: '司令部将于1月22日10:00~16:00进行改造建设。2.开启限时活动「新年活动」，活动时间2027年1月22日维护后~2027年2月5日23:59；',
+      500: '司令部将于11月24日10:00~16:00进行改造建设。4.开启限时活动「世界巡游」，活动时间2026年12月1日00:00~2027年1月31日23:59；',
+    };
+    const fetchImpl = (url) => {
+      const u = String(url);
+      if (u.includes('news/list')) return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: posts }) });
+      const id = u.split('/').pop();
+      return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: { ...posts.find((p) => p.id === id), content: details[id] } }) });
+    };
+    const items = await fetchHlEventItems(fetchImpl, now);
+    const cruise = items.find((item) => item.title === '世界巡游');
+    assert.ok(cruise, '发布已 62 天的长档活动仍应被聚合');
+    assert.equal(cruise.startTs, Date.parse('2026-12-01T00:00:00+08:00'));
+    assert.equal(cruise.endTs, Date.parse('2027-01-31T23:59:00+08:00'));
+  });
+
+  it('同名活动不同窗口：重叠时新公告覆盖，非重叠时两期都保留', async () => {
+    const now = Date.parse('2027-02-15T12:00:00+08:00');
+    const posts = [
+      { id: '602', title: '2027维护公告（2027年2月12日10:00）', displayTime: '2027-02-12 10:00:00' },
+      { id: '601', title: '2027维护公告（2027年1月15日10:00）', displayTime: '2027-01-15 10:00:00' },
+    ];
+    const details = {
+      602: `司令部将于2月12日10:00~16:00进行改造建设。
+        1.开启限时活动「同名活动」，活动时间2027年2月1日00:00~2027年2月20日23:59；
+        2.开启限时活动「将来活动」，活动时间2027年3月1日00:00~2027年3月10日23:59；
+        3.开启限时活动「同名活动」，活动时间2027年3月1日00:00~2027年3月10日23:59；`,
+      601: `司令部将于1月15日10:00~16:00进行改造建设。
+        1.开启限时活动「同名活动」，活动时间2027年1月15日00:00~2027年2月20日23:59；`,
+    };
+    const fetchImpl = (url) => {
+      const u = String(url);
+      if (u.includes('news/list')) return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: posts }) });
+      const id = u.split('/').pop();
+      return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: { ...posts.find((p) => p.id === id), content: details[id] } }) });
+    };
+    const items = await fetchHlEventItems(fetchImpl, now);
+    const sameName = items.filter((item) => item.title === '同名活动');
+    assert.equal(sameName.length, 2, '重叠窗口由新公告覆盖；不重叠的新一期必须保留');
+    assert.deepEqual(sameName.map((item) => item.startTs).sort(), [
+      Date.parse('2027-02-01T00:00:00+08:00'),
+      Date.parse('2027-03-01T00:00:00+08:00'),
+    ]);
+    assert.equal(items.filter((item) => item.title === '将来活动').length, 1);
+  });
+
+  it('任一维护公告详情失败 → 整侧失败（不得只返回部分公告伪装成功）', async () => {
+    const now = Date.parse('2026-12-31T14:00:00+08:00');
+    const posts = [
+      { id: '702', title: '2026维护公告（2026年12月24日10:00）', displayTime: '2026-12-24 10:00:00' },
+      { id: '701', title: '2026维护公告（2026年12月16日10:00）', displayTime: '2026-12-16 10:00:00' },
+    ];
+    const fetchImpl = (url) => {
+      const u = String(url);
+      if (u.includes('news/list')) return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: posts }) });
+      if (u.endsWith('/702')) {
+        return Promise.resolve({ ok: true, json: async () => ({ code: 0, data: { ...posts[0], content: '司令部将于12月24日10:00~16:00进行改造建设。1.开启限时活动「新活动」，活动时间2026年12月24日维护后~2027年1月7日维护；' } }) });
+      }
+      return Promise.resolve({ ok: false, status: 503, json: async () => ({}) });
+    };
+    await assert.rejects(fetchHlEventItems(fetchImpl, now), /hl-event-detail-fetch-failed:701/);
   });
 });

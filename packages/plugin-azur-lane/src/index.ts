@@ -302,7 +302,7 @@ export function parseHlGachaWikitext(wikitext: string, now = Date.now()): Collec
 const WIKI_API = 'https://wiki.biligame.com/blhx/api.php';
 // 最近变更只看 100 条会被存档区批量编辑挤掉当期活动专题；放宽到 500（MediaWiki 上限）再按标题筛。
 const RECENT_CHANGES = `${WIKI_API}?action=query&list=recentchanges&rcnamespace=0&rclimit=500&rctype=edit|new&format=json&formatversion=2`;
-const MAX_EVENT_PAGES_TO_TRY = 5;
+const MAX_EVENT_PAGES_TO_TRY = 10;
 
 function parseSlashDate(text: string): number | null {
   const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})$/.exec(text.trim());
@@ -316,7 +316,8 @@ export function parseHlEventPage(wikitext: string, pageTitle: string, now = Date
   if (!timer) return [];
   const startTs = parseSlashDate(timer[1]);
   const endTs = parseSlashDate(timer[2]);
-  if (startTs == null || endTs == null || endTs <= startTs || endTs < now - 30 * 86_400_000) return [];
+  // 只接受仍在有效期内的卡池：已结束的历史活动专题不能作为当前卡池回退结果。
+  if (startTs == null || endTs == null || endTs <= startTs || endTs <= now) return [];
   const names: string[] = [];
   for (const block of wikitext.split(/\{\| class="shipinfo"/).slice(1)) {
     const name = /'''名称'''：\{\{#invoke: 舰娘图标\|仅文字\|([^|}\n]+)/.exec(block)?.[1]?.trim();
@@ -365,7 +366,8 @@ export async function fetchHlGachaItems(fetchImpl: typeof fetch = fetch, now = D
   if (!wikitext) throw new Error('hl-gacha-empty');
   const result = parseHlGachaWikitextDetailed(wikitext, now);
   if (result.invalid || result.items.length === 0) {
-    const fallback = await fetchHlGachaFromLatestEvent(fetchImpl, now).catch(() => []);
+    // 回退查询失败必须向上抛（该侧 down），不能伪装成 nomatch 洗掉来源健康度。
+    const fallback = await fetchHlGachaFromLatestEvent(fetchImpl, now);
     if (fallback.length > 0) return fallback;
   }
   if (result.invalid || result.windows === 0) throw new Error('hl-gacha-unparsed');
@@ -378,15 +380,18 @@ export async function fetchHlGachaItems(fetchImpl: typeof fetch = fetch, now = D
 // 把下一句的「每日00:00」误读成结束时刻。这里按官方多篇维护公告聚合当前/未来活动，并只从
 // 端点日期后紧邻的文本读取时间/「维护」语义。
 
-const HL_NEWS_LIST_URL = 'https://api.biligame.com/news/list?gameExtensionId=103&positionId=2&typeId=1&pageNum=1&pageSize=20';
+const HL_NEWS_LIST_BASE = 'https://api.biligame.com/news/list?gameExtensionId=103&positionId=2&typeId=1&pageSize=50';
 const HL_NEWS_DETAIL_BASE = 'https://api.biligame.com/news/';
 const HL_NEWS_REFERER = 'https://game.bilibili.com/blhx/';
-const HL_EVENT_MAX_POSTS = 8;
-const HL_EVENT_HORIZON_MS = 60 * 86_400_000;
+const HL_EVENT_LOOKBACK_MS = 120 * 86_400_000;
+const HL_EVENT_MAX_POSTS = 30;
+const HL_EVENT_MAX_LIST_PAGES = 2;
+const HL_EVENT_CACHE_TTL_MS = 24 * 3_600_000;
 const HL_MAINTENANCE_START = { hour: 10, minute: 0 };
 
 interface HlNewsRow { id?: string | number; title?: string; displayTime?: string; ctime?: string }
 interface HlMaintenance { month: number; day: number; endHour: number; endMinute: number }
+interface HlPostDay { year: number; month: number; day: number }
 
 const HL_ENTITY_MAP: Record<string, string> = {
   nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
@@ -441,13 +446,30 @@ function parseHlMaintenance(text: string): HlMaintenance | null {
   return { month, day, endHour, endMinute };
 }
 
-function hlPostYear(post: { title?: unknown; displayTime?: unknown; ctime?: unknown }): number | null {
+/** 公告发布日：标题里的 `（YYYY年M月D日…）` 优先，其次 CMS 的 displayTime/ctime，最后退回 now（UTC+8）。 */
+function hlPostDayOf(post: { title?: unknown; displayTime?: unknown; ctime?: unknown }, now: number): HlPostDay {
   const title = String(post.title ?? '');
-  const tm = /（\s*(\d{4})\s*年/.exec(title);
-  if (tm) return Number(tm[1]);
+  const tm = /（\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/.exec(title);
+  if (tm) {
+    const [year, month, day] = [Number(tm[1]), Number(tm[2]), Number(tm[3])];
+    if (hlTs(year, month, day, 0, 0) != null) return { year, month, day };
+  }
   const raw = String(post.displayTime || post.ctime || '');
-  const dm = /^(\d{4})[\/-]/.exec(raw);
-  return dm ? Number(dm[1]) : null;
+  const dm = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})/.exec(raw);
+  if (dm) {
+    const [year, month, day] = [Number(dm[1]), Number(dm[2]), Number(dm[3])];
+    if (hlTs(year, month, day, 0, 0) != null) return { year, month, day };
+  }
+  const local = new Date(now + 8 * 3_600_000);
+  return { year: local.getUTCFullYear(), month: local.getUTCMonth() + 1, day: local.getUTCDate() };
+}
+
+function hlNewsTimestamp(row: HlNewsRow): number {
+  const raw = String(row.displayTime || row.ctime || '');
+  const m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?/.exec(raw);
+  if (!m) return NaN;
+  const ts = hlTs(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4] ?? 0), Number(m[5] ?? 0));
+  return ts ?? NaN;
 }
 
 interface HlDateAnchor {
@@ -473,11 +495,27 @@ function hlDateAnchor(text: string): HlDateAnchor | null {
   };
 }
 
+/** 12 月公告里的「1月1日」应按公告发布日就近落到次年，而不是一律当年。 */
+function hlChooseStartYear(anchor: HlDateAnchor, postYear: number | null, postDay: HlPostDay | null): number | null {
+  if (anchor.explicitYear != null) return anchor.explicitYear;
+  if (postYear == null && postDay == null) return null;
+  if (postDay == null) return postYear;
+  const postAt = hlTs(postDay.year, postDay.month, postDay.day, 0, 0);
+  if (postAt == null) return postYear;
+  let bestYear = postDay.year;
+  let bestDiff = Infinity;
+  for (const year of [postDay.year, postDay.year + 1, postDay.year - 1]) {
+    const ts = hlTs(year, anchor.month, anchor.day, 0, 0);
+    if (ts == null) continue;
+    const diff = Math.abs(ts - postAt);
+    if (diff < bestDiff) { bestDiff = diff; bestYear = year; }
+  }
+  return bestYear;
+}
+
 const HL_RELATIVE_START_RE = /^\s*(?:[（(][^）)]*[）)])?\s*(维护后|更新后|开服后|维护结束后|版本更新后)/;
 
-function hlStartOf(anchor: HlDateAnchor, fallbackYear: number | null, maint: HlMaintenance | null): { ts: number | null; confidence: 'exact' | 'inferred' | 'unknown'; suffix: string } {
-  const year = anchor.explicitYear ?? fallbackYear;
-  if (year == null) return { ts: null, confidence: 'unknown', suffix: '' };
+function hlStartOf(anchor: HlDateAnchor, year: number, maint: HlMaintenance | null): { ts: number | null; confidence: 'exact' | 'inferred' | 'unknown'; suffix: string } {
   const relative = HL_RELATIVE_START_RE.exec(anchor.rest);
   if (relative) {
     if (maint && maint.month === anchor.month && maint.day === anchor.day) {
@@ -496,17 +534,14 @@ function hlStartOf(anchor: HlDateAnchor, fallbackYear: number | null, maint: HlM
   return { ts: null, confidence: 'unknown', suffix: '' };
 }
 
-function hlEndOf(
-  anchor: HlDateAnchor,
-  start: HlDateAnchor,
-  startExplicitYear: number | null,
-  fallbackYear: number | null,
-): { ts: number | null; confidence: 'exact' | 'inferred'; suffix: string } {
-  let year = anchor.explicitYear ?? startExplicitYear ?? fallbackYear;
-  if (year == null) return { ts: null, confidence: 'exact', suffix: '' };
-  if (anchor.explicitYear == null) {
-    if (anchor.month < start.month || (anchor.month === start.month && anchor.day < start.day)) year += 1;
-  }
+function hlEndYear(anchor: HlDateAnchor, startAnchor: HlDateAnchor, startYear: number): number {
+  if (anchor.explicitYear != null) return anchor.explicitYear;
+  const beforeStart = anchor.month < startAnchor.month
+    || (anchor.month === startAnchor.month && anchor.day < startAnchor.day);
+  return beforeStart ? startYear + 1 : startYear;
+}
+
+function hlEndOf(anchor: HlDateAnchor, year: number): { ts: number | null; confidence: 'exact' | 'inferred' | 'unknown'; suffix: string } {
   const tm = /^\s*(?:[（(][^）)]*[）)])?\s*(\d{1,2})\s*[:：]\s*(\d{1,2})/.exec(anchor.rest);
   if (tm) {
     const ts = hlTs(year, anchor.month, anchor.day, Number(tm[1]), Number(tm[2]));
@@ -518,26 +553,35 @@ function hlEndOf(
     const ts = hlTs(year, anchor.month, anchor.day, HL_MAINTENANCE_START.hour, HL_MAINTENANCE_START.minute);
     return { ts, confidence: 'inferred', suffix: maint[0].trim() };
   }
-  return { ts: hlTs(year, anchor.month, anchor.day, 23, 59), confidence: 'exact', suffix: '' };
+  // 只给了日期、未给任何时刻/维护说明：保留 23:59 供展示与状态判断，但不得标 exact 触发精确结束提醒。
+  return { ts: hlTs(year, anchor.month, anchor.day, 23, 59), confidence: 'unknown', suffix: '' };
 }
 
 export interface HlEventWindow {
   startTs: number;
   endTs: number;
   startsConfidence: 'exact' | 'inferred';
-  endsConfidence: 'exact' | 'inferred';
+  endsConfidence: 'exact' | 'inferred' | 'unknown';
   raw: string;
 }
 
-export function parseHlWindowText(text: string, postYear: number | null, maint: HlMaintenance | null): HlEventWindow | null {
+export function parseHlWindowText(
+  text: string,
+  postYear: number | null,
+  maint: HlMaintenance | null,
+  postDay?: HlPostDay | null,
+): HlEventWindow | null {
   const sep = /[~～]/.exec(text);
   if (!sep) return null;
   const startAnchor = hlDateAnchor(text.slice(0, sep.index));
   const endAnchor = hlDateAnchor(text.slice(sep.index + 1));
   if (!startAnchor || !endAnchor) return null;
-  const start = hlStartOf(startAnchor, postYear, maint);
+  const startYear = hlChooseStartYear(startAnchor, postYear, postDay ?? null);
+  if (startYear == null) return null;
+  const start = hlStartOf(startAnchor, startYear, maint);
   if (start.ts == null) return null;
-  const end = hlEndOf(endAnchor, startAnchor, startAnchor.explicitYear, postYear);
+  const endYear = hlEndYear(endAnchor, startAnchor, startYear);
+  const end = hlEndOf(endAnchor, endYear);
   if (end.ts == null || end.ts <= start.ts) return null;
   const join = (dateText: string, suffix: string) => {
     if (!suffix) return dateText;
@@ -552,16 +596,46 @@ export function parseHlWindowText(text: string, postYear: number | null, maint: 
   };
 }
 
-function hlEventName(text: string, at: number): string {
-  const head = text.slice(Math.max(0, at - 110), at);
-  const quoted = [...head.matchAll(/「([^」]{1,40})」/g)];
-  if (quoted.length) {
-    const name = quoted[quoted.length - 1][1].replace(/\s+/g, ' ').trim();
-    if (name) return name;
+/** 取当前条目片段里最后一个平衡的 `「…」`，支持嵌套引号（`「A「B」C」` 不被截断）。 */
+function lastBalancedQuoted(text: string): string | null {
+  let depth = 0;
+  let start = -1;
+  let last: { start: number; end: number } | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '「') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '」' && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) last = { start, end: i + 1 };
+    }
   }
-  const seg = head.split(/[。；;，,]/).filter(Boolean).pop() ?? '';
-  const name = seg.replace(/^[0-9一二三四五六七八九十.、\s]+/, '').replace(/活动时间\s*$/, '').replace(/\s+/g, ' ').trim();
-  return name.slice(-24) || '活动';
+  return last ? text.slice(last.start + 1, last.end - 1) : null;
+}
+
+/** 从当前活动条目前缀提取标题：先按句末/分号截取当前条，再取平衡引号；无引号时做保守清洗。 */
+function hlEventName(text: string, at: number): string {
+  const rawHead = text.slice(Math.max(0, at - 180), at);
+  const punct = Math.max(rawHead.lastIndexOf('。'), rawHead.lastIndexOf('；'), rawHead.lastIndexOf(';'), rawHead.lastIndexOf('\n'));
+  let segment = punct >= 0 ? rawHead.slice(punct + 1) : rawHead;
+  segment = segment.replace(/^[\s\d一二三四五六七八九十.、]+/, '');
+  const quoted = lastBalancedQuoted(segment);
+  if (quoted) {
+    const name = quoted.replace(/\s+/g, ' ').trim();
+    if (name) return name.slice(0, 60);
+  }
+  let name = segment
+    .replace(/^[◆◇■●※\s]+/, '')
+    .replace(/[◆◇■●※（(【[\s]+$/, '')
+    .replace(/[，,：:]\s*$/, '')
+    .replace(/[「」『』]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = /(?:开启|新增|开放|上架|复刻|举办)(?:限时|大型|特别|复刻)?(?:活动|作战|玩法)?\s*(?:[：:]\s*)?(.+)$/.exec(name);
+  if (m && m[1].trim()) name = m[1].trim();
+  name = name.replace(/^[，,：:\s]+/, '').replace(/[，,：:\s]+$/, '').trim();
+  return name.slice(0, 60) || '活动';
 }
 
 export function parseHlEventDetail(
@@ -571,7 +645,7 @@ export function parseHlEventDetail(
   const content = typeof detail.content === 'string' ? detail.content : '';
   if (!content.trim()) throw new Error('hl-event-detail-empty');
   const text = hlPlainText(content);
-  const postYear = hlPostYear(detail);
+  const postDay = hlPostDayOf(detail, now);
   const maint = parseHlMaintenance(text);
   const out: CollectorItem[] = [];
   const seen = new Set<string>();
@@ -581,7 +655,7 @@ export function parseHlEventDetail(
     const tail = text.slice(m.index + 4, m.index + 4 + 180).replace(/^[:：\s]+/, '');
     const cut = tail.search(/[；;。\n]/);
     const body = (cut >= 0 ? tail.slice(0, cut) : tail).trim();
-    const win = parseHlWindowText(body, postYear, maint);
+    const win = parseHlWindowText(body, postDay.year, maint, postDay);
     if (!win) continue;
     const title = hlEventName(text, m.index);
     const key = `${title}|${win.startTs}|${win.endTs}`;
@@ -599,7 +673,6 @@ export function parseHlEventDetail(
       category: '',
     });
   }
-  void now;
   return out;
 }
 
@@ -609,11 +682,46 @@ function hashString(value: string): string {
   return h.toString(16);
 }
 
-/** 从最近多篇维护公告聚合当前/未来活动；按发布时间从新到旧，同名条目以新公告为准。 */
+interface HlEventCacheEntry { at: number; items: CollectorItem[] }
+const hlEventCaches = new WeakMap<typeof fetch, Map<string, HlEventCacheEntry>>();
+
+function hlEventCacheFor(fetchImpl: typeof fetch): Map<string, HlEventCacheEntry> {
+  let cache = hlEventCaches.get(fetchImpl);
+  if (!cache) {
+    cache = new Map();
+    hlEventCaches.set(fetchImpl, cache);
+  }
+  return cache;
+}
+
+/**
+ * 聚合多篇维护公告里的当前/未来活动。
+ * · 列表/详情任一请求失败 → 整侧抛错（down），保留旧记录并正确反映来源健康度；
+ * · 按公告发布日回溯 120 天（覆盖跨月/跨年的长档活动），详情按 fetch 实现缓存 24h；
+ * · 同名活动只在窗口重叠时视为同一期并由新公告覆盖；窗口不重叠则保留为不同期。
+ */
 export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<CollectorItem[]> {
-  const body = await fetchJson(fetchImpl, HL_NEWS_LIST_URL, HL_NEWS_REFERER);
-  if (body.code !== 0 || !Array.isArray(body.data)) throw new Error(`hl-event-list-changed:${String(body.code ?? 'unknown')}`);
-  const posts = (body.data as HlNewsRow[])
+  const rows: HlNewsRow[] = [];
+  const seenIds = new Set<string>();
+  for (let page = 1; page <= HL_EVENT_MAX_LIST_PAGES; page++) {
+    const body = await fetchJson(fetchImpl, `${HL_NEWS_LIST_BASE}&pageNum=${page}`, HL_NEWS_REFERER);
+    if (body.code !== 0 || !Array.isArray(body.data)) throw new Error(`hl-event-list-changed:${String(body.code ?? 'unknown')}`);
+    const pageRows = body.data as HlNewsRow[];
+    for (const row of pageRows) {
+      if (!row || row.id == null) continue;
+      const id = String(row.id);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      rows.push(row);
+    }
+    if (pageRows.length < 50) break;
+    const maintenanceDates = pageRows
+      .filter((row) => row && typeof row.title === 'string' && /维护公告|更新公告/.test(row.title))
+      .map((row) => hlNewsTimestamp(row))
+      .filter((ts) => Number.isFinite(ts));
+    if (maintenanceDates.length > 0 && Math.min(...maintenanceDates) < now - HL_EVENT_LOOKBACK_MS) break;
+  }
+  const posts = rows
     .filter((row) => row && row.id != null && typeof row.title === 'string' && /维护公告|更新公告/.test(row.title))
     .map((row) => ({
       id: String(row.id),
@@ -621,41 +729,58 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
       displayTime: row.displayTime ?? '',
       ctime: row.ctime ?? '',
       sortKey: row.displayTime || row.ctime || '',
+      at: hlNewsTimestamp(row),
     }))
     .sort((a, b) => (a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : 0))
-    .filter((post) => {
-      const t = Date.parse(post.sortKey.replace(' ', 'T') + '+08:00');
-      return !Number.isFinite(t) || t >= now - HL_EVENT_HORIZON_MS;
-    })
+    .filter((post) => !Number.isFinite(post.at) || post.at >= now - HL_EVENT_LOOKBACK_MS)
     .slice(0, HL_EVENT_MAX_POSTS);
   if (posts.length === 0) return [];
-  const details = await Promise.all(posts.map(async (post) => {
-    try {
-      const detail = await fetchJson(fetchImpl, `${HL_NEWS_DETAIL_BASE}${post.id}`, HL_NEWS_REFERER);
-      const data = detail.data as Record<string, unknown> | undefined;
-      if (!data || typeof data.content !== 'string') throw new Error('hl-event-detail-changed');
-      return { post, data };
-    } catch {
-      return null;
+
+  const cache = hlEventCacheFor(fetchImpl);
+  // 任一选中的维护公告失败都让整侧 down；不得用“部分成功”掩盖来源异常。
+  const parsedByPost = await Promise.all(posts.map(async (post) => {
+    const cacheKey = `${post.id}|${post.sortKey}`;
+    const cached = cache.get(cacheKey);
+    if (cached && now >= cached.at && now - cached.at < HL_EVENT_CACHE_TTL_MS) {
+      return { post, items: cached.items };
     }
+    let detail: Json;
+    try {
+      detail = await fetchJson(fetchImpl, `${HL_NEWS_DETAIL_BASE}${post.id}`, HL_NEWS_REFERER);
+    } catch (error) {
+      throw new Error(`hl-event-detail-fetch-failed:${post.id}:${(error as Error)?.message ?? String(error)}`);
+    }
+    const data = detail.data as Record<string, unknown> | undefined;
+    if (!data || typeof data.content !== 'string') throw new Error(`hl-event-detail-changed:${post.id}`);
+    const items = parseHlEventDetail({
+      ...data,
+      title: data.title ?? post.title,
+      displayTime: data.displayTime ?? post.displayTime,
+      ctime: data.ctime ?? post.ctime,
+    }, now);
+    cache.set(cacheKey, { at: now, items });
+    return { post, items };
   }));
-  if (details.every((entry) => entry == null)) throw new Error('hl-event-all-details-failed');
-  const seenTitles = new Set<string>();
+
+  const byTitle = new Map<string, CollectorItem[]>();
   const items: CollectorItem[] = [];
-  for (const entry of details) {
-    if (!entry) continue;
-    const parsed = parseHlEventDetail({ ...entry.data, title: entry.data.title ?? entry.post.title, displayTime: entry.data.displayTime ?? entry.post.displayTime, ctime: entry.data.ctime ?? entry.post.ctime }, now);
+  for (const { items: parsed } of parsedByPost) {
     for (const item of parsed) {
       if (item.startTs == null || item.endTs == null || item.endTs < now) continue;
       const titleNorm = (item.title ?? '').replace(/\s+/g, '');
-      if (!titleNorm || seenTitles.has(titleNorm)) continue;
-      seenTitles.add(titleNorm);
+      if (!titleNorm) continue;
+      const existing = byTitle.get(titleNorm) ?? [];
+      const overlaps = existing.some((previous) => previous.startTs! < item.endTs! && item.startTs! < previous.endTs!);
+      // 新公告优先：只有与已收录同名窗口重叠时才视为同一期覆盖；不重叠则按不同期各自保留。
+      if (overlaps) continue;
+      existing.push(item);
+      byTitle.set(titleNorm, existing);
       items.push(item);
     }
   }
+  items.sort((a, b) => ((a.startTs ?? Infinity) - (b.startTs ?? Infinity)) || String(a.title).localeCompare(String(b.title)));
   return items;
 }
-
 
 export const hlGachaCollector = defineSideCollector({
   id: 'hl-gacha-override',
