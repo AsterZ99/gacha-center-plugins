@@ -11,8 +11,8 @@
   `collector.kind = "core"` / `ref = "gacha-calendar-core"`；
 - 6 个含自定义采集器：
   - 单侧自定义：`plugin-wuwa`（`wuwa-event-override`，event 侧；gacha 侧仍 core）、
-    `plugin-hsr`（星铁，单侧自定义）、`plugin-azur-lane`（`hl-gacha-override`，gacha 侧；
-    同包含 `hl` / `hl-jp` 两区服）；
+    `plugin-hsr`（星铁 event 侧 BWiki 解析 + 官方版本更新日锚点）、`plugin-azur-lane`
+    （`hl-gacha-override` + `hl-event-override`；同包含 `hl` / `hl-jp` 两区服）；
   - 整区服自定义：`plugin-nte`（异环）、`plugin-bstar`（蓝色星原：旅谣）、
     `plugin-silver-palace`（白银之城）。
 - 旧版“46 个纯 core + 4 个样板 + 白银之城”的分类不再准确：`plugin-genshin` 已归入

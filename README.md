@@ -12,8 +12,8 @@ Gacha Center 官方插件包的独立公开仓库：51 个游戏插件包（每�
 - **51 个插件包，其中 45 个为纯 core 采集器复用包**（含 `plugin-genshin`，按 gameId 一包）；
 - **6 个包含自定义采集器**：
   - 单侧自定义：`plugin-wuwa`（`wuwa-event-override`，仅 event 侧）、
-    `plugin-hsr`（星铁）、`plugin-azur-lane`（`hl-gacha-override`，仅 gacha 侧，含
-    `hl` / `hl-jp` 两区服）；
+    `plugin-hsr`（星铁 event 侧 BWiki + 官方版本更新锚点）、`plugin-azur-lane`
+    （`hl-gacha-override` + `hl-event-override`，含 `hl` / `hl-jp` 两区服）；
   - 整区服自定义：`plugin-nte`（异环）、`plugin-bstar`（蓝色星原：旅谣）、
     `plugin-silver-palace`（白银之城）。
 - 45 个纯 core 复用包中包含 `plugin-genshin`，不再单列“样板”分类；旧文档里的
@@ -34,7 +34,7 @@ Gacha Center 官方插件包的独立公开仓库：51 个游戏插件包（每�
 pnpm install --frozen-lockfile
 pnpm typecheck      # tsc --noEmit（51 包）
 pnpm build          # tsc -p tsconfig.build.json -> lib/
-pnpm test           # node --test；51 个包共 68 个用例
+pnpm test           # node --test；51 个包共 71 个用例
 ```
 
 打包并生成发布 tarball：
