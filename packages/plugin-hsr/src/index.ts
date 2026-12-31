@@ -9,7 +9,11 @@ import {
 } from '@gacha-center/plugin-sdk';
 
 const WIKI_URL = 'https://wiki.biligame.com/sr/api.php?action=parse&page=%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88&prop=text&format=json&formatversion=2';
+// 官方公告列表：用于把 BWiki 的「X.Y版本更新后」锚定到实际版本更新日（星铁国服惯例 10:00 开服）。
+const OFFICIAL_LIST_URL = 'https://api-takumi-static.mihoyo.com/content_v2_user/app/1963de8dc19e461c/getContentList?iPage=1&iPageSize=200&sLangKey=zh-cn&isPreview=0&iChanId=257';
+const VERSION_UPDATE_HOUR = 10;
 const TZ = 'Asia/Shanghai';
+const EVENT_TYPE_RE = /^(?:版本活动|常规活动|常驻活动|网页活动|特殊活动|额外活动|永久活动|周年活动|联动活动)$/;
 
 function htmlText(html: string): string {
   return html
@@ -40,8 +44,76 @@ function parseDate(text: string): number | null {
   return Date.parse(`${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}T${m[4].padStart(2, '0')}:${m[5]}:00+08:00`);
 }
 
+function cmsText(value: unknown): string {
+  return String(value ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function validYmd(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 2000 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
+function versionStartOf(year: number, month: number, day: number): number {
+  return Date.parse(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(VERSION_UPDATE_HOUR).padStart(2, '0')}:00:00+08:00`);
+}
+
+function updateDateOf(version: string, text: string): number | null {
+  const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = [
+    /(?:更新时间|更新开始时间)\s*[：:]?\s*(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})\s+\d{1,2}:\d{2}/,
+    new RegExp(`${escaped}\\s*版本的持续时间为\\s*(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})`),
+    new RegExp(`(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})\\s+${escaped}\\s*版本更新后`),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(text);
+    if (!m) continue;
+    const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    if (!validYmd(year, month, day)) continue;
+    return versionStartOf(year, month, day);
+  }
+  return null;
+}
+
+/** 从官方公告提取「X.Y 版本更新后」的起点：优先更新说明/维护预告，其次版本活动跃迁。 */
+export function parseHsrVersionStarts(list: readonly unknown[]): Record<string, number> {
+  const items = list
+    .filter((item): item is { sTitle?: unknown; sIntro?: unknown; sContent?: unknown } => !!item && typeof item === 'object')
+    .map((item) => {
+      const title = cmsText(item.sTitle);
+      const text = `${cmsText(item.sIntro)} ${cmsText(item.sContent)}`;
+      const rank = /版本更新说明|更新维护预告/.test(title) ? 0 : /版本活动跃迁/.test(title) ? 1 : 2;
+      return { title, text, rank };
+    })
+    .sort((a, b) => a.rank - b.rank);
+  const starts: Record<string, number> = {};
+  for (const item of items) {
+    const vm = /^(\d+\.\d+)\s*版本/.exec(item.title);
+    if (!vm || starts[vm[1]] != null) continue;
+    const ts = updateDateOf(vm[1], item.text);
+    if (ts != null) starts[vm[1]] = ts;
+  }
+  return starts;
+}
+
+export async function fetchHsrVersionStarts(fetchImpl: typeof fetch = fetch): Promise<Record<string, number>> {
+  const response = await fetchImpl(OFFICIAL_LIST_URL, {
+    headers: { 'user-agent': 'Mozilla/5.0 (compatible; GachaCenter/0.1)', referer: 'https://sr.mihoyo.com/' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`hsr-official-http-${response.status}`);
+  const body = await response.json() as { data?: { list?: unknown[] } };
+  return parseHsrVersionStarts(body.data?.list ?? []);
+}
+
 /** BWiki 活动行：起始行（可能是“4.8版本更新后~”）、结束行、标题行、类型行… */
-export function parseHsrWikiEvents(html: string, now = Date.now()): CollectorItem[] {
+export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts: Record<string, number> = {}): CollectorItem[] {
   const lines = htmlText(html).split('\n').map((line) => line.trim()).filter(Boolean);
   const startRe = /^(?:\d+(?:\.\d+)?版本更新后|\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2})\s*[~～]$/;
   const endRe = /^\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}$/;
@@ -53,7 +125,28 @@ export function parseHsrWikiEvents(html: string, now = Date.now()): CollectorIte
     if (!startRe.test(startLine) || !endRe.test(endLine) || !title.startsWith('「')) continue;
     const endTs = parseDate(endLine);
     if (endTs == null || endTs < now - 30 * 86_400_000) continue;
-    const startTs = startLine.includes('版本更新后') ? null : parseDate(startLine.replace(/[~～]$/, ''));
+    const versionMatch = /^(\d+(?:\.\d+)?)版本更新后/.exec(startLine);
+    let startTs: number | null = null;
+    let startsConfidence: 'exact' | 'inferred' | 'unknown' = 'unknown';
+    let raw = `${startLine} / ${endLine}`;
+    if (versionMatch) {
+      const anchor = versionStarts[versionMatch[1]];
+      if (anchor != null && Number.isFinite(anchor)) {
+        startTs = anchor;
+        startsConfidence = 'inferred';
+        const anchorDate = new Date(anchor + 8 * 3_600_000).toISOString().slice(0, 10);
+        raw = `${raw}（${versionMatch[1]}版本更新后按官方更新日 ${anchorDate} ${String(VERSION_UPDATE_HOUR).padStart(2, '0')}:00 推算）`;
+      }
+    } else {
+      startTs = parseDate(startLine.replace(/[~～]$/, ''));
+      startsConfidence = startTs == null ? 'unknown' : 'exact';
+    }
+    // BWiki 行里的「类型」列决定 kind（版本活动 → version），保持与旧 core 行一致，避免同名重复。
+    let category = '活动';
+    for (let j = i + 3; j < Math.min(lines.length, i + 14); j++) {
+      if (startRe.test(lines[j]) || endRe.test(lines[j])) break;
+      if (EVENT_TYPE_RE.test(lines[j])) { category = lines[j]; break; }
+    }
     items.push({
       // BWiki 活动行没有真实公告 ID：不伪造稳定 ID，交给核心按标题+窗口严格匹配/待核对。
       sourceNamespace: 'bwiki-sr-activity',
@@ -62,22 +155,31 @@ export function parseHsrWikiEvents(html: string, now = Date.now()): CollectorIte
       title,
       startTs,
       endTs,
-      startsConfidence: startTs == null ? 'unknown' : 'exact',
+      startsConfidence,
       endsConfidence: 'exact',
       tz: TZ,
-      raw: `${startLine} / ${endLine}`,
-      category: '活动',
+      raw,
+      category,
     });
   }
   return items;
 }
 
 export async function fetchHsrEventItems(fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<CollectorItem[]> {
-  const response = await fetchImpl(WIKI_URL, { signal: AbortSignal.timeout(20_000) });
-  if (!response.ok) throw new Error(`hsr-wiki-http-${response.status}`);
-  const body = await response.json() as { parse?: { text?: string } };
-  if (!body.parse?.text) throw new Error('hsr-wiki-empty');
-  return parseHsrWikiEvents(body.parse.text, now);
+  const wikiPromise = (async () => {
+    const response = await fetchImpl(WIKI_URL, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; GachaCenter/0.1)', referer: 'https://wiki.biligame.com/sr/' },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`hsr-wiki-http-${response.status}`);
+    const body = await response.json() as { parse?: { text?: string } };
+    if (!body.parse?.text) throw new Error('hsr-wiki-empty');
+    return body.parse.text;
+  })();
+  // 版本锚点只是增强：官方列表失败时仍交付 BWiki 活动（起点保持 unknown，由核心决定是否待核对）。
+  const versionStartsPromise = fetchHsrVersionStarts(fetchImpl).catch(() => ({}));
+  const [html, versionStarts] = await Promise.all([wikiPromise, versionStartsPromise]);
+  return parseHsrWikiEvents(html, now, versionStarts);
 }
 
 export const plugin: GamePlugin = {
