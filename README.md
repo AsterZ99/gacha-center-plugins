@@ -34,7 +34,7 @@ Gacha Center 官方插件包的独立公开仓库：51 个游戏插件包（每�
 pnpm install --frozen-lockfile
 pnpm typecheck      # tsc --noEmit（51 包）
 pnpm build          # tsc -p tsconfig.build.json -> lib/
-pnpm test           # node --test；51 个包共 71 个用例
+pnpm test           # node --test；51 个包共 75 个用例
 ```
 
 打包并生成发布 tarball：
