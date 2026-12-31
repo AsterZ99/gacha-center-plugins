@@ -42,7 +42,7 @@ describe('崩坏：星穹铁道 官方插件包', () => {
     assert.match(pluginModule.plugin.theme.iconUrl, new RegExp('^/api/v1/plugin-assets/hsr/'));
   });
 
-  it('解析 BWiki 活动行：版本更新后按官方更新日 10:00 锚定 inferred，类型保留，结束 exact', async () => {
+  it('解析 BWiki 活动行：版本更新后按官方维护开始+预计时长锚定 inferred（06:00+5h=11:00），类型保留，结束 exact', async () => {
     const items = await fetchHsrEventItems(fakeFetch, Date.parse('2026-12-01T00:00:00+08:00'));
     assert.equal(items.length, 3);
     const target = items.find((item) => item.title === '「异器盈界」第十三期');
@@ -56,14 +56,14 @@ describe('崩坏：星穹铁道 官方插件包', () => {
 
     const versioned = items.find((item) => item.title === '「列车贪吃派对（测试版）」');
     assert.ok(versioned);
-    assert.equal(versioned.startTs, Date.parse('2026-12-23T10:00:00+08:00'));
+    assert.equal(versioned.startTs, Date.parse('2026-12-23T11:00:00+08:00'));
     assert.equal(versioned.startsConfidence, 'inferred');
     assert.equal(versioned.category, '额外活动');
-    assert.match(versioned.raw, /按官方更新日 2026-12-23 10:00 推算/);
+    assert.match(versioned.raw, /官方维护 2026-12-23 06:00 开始 \+ 预计5小时/);
 
     const oldVersion = items.find((item) => item.title === '「剧场版绒绒号：欢闹厨房」');
     assert.ok(oldVersion);
-    assert.equal(oldVersion.startTs, Date.parse('2026-11-11T10:00:00+08:00'));
+    assert.equal(oldVersion.startTs, Date.parse('2026-11-11T11:00:00+08:00'));
     assert.equal(oldVersion.startsConfidence, 'inferred');
     assert.equal(oldVersion.category, '版本活动', '版本活动要保留，才能与旧 core 行按同 kind 匹配');
   });

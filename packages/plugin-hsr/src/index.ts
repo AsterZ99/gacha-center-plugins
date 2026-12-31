@@ -11,7 +11,9 @@ import {
 const WIKI_URL = 'https://wiki.biligame.com/sr/api.php?action=parse&page=%E6%B4%BB%E5%8A%A8%E4%B8%80%E8%A7%88&prop=text&format=json&formatversion=2';
 // 官方公告列表：用于把 BWiki 的「X.Y版本更新后」锚定到实际版本更新日（星铁国服惯例 10:00 开服）。
 const OFFICIAL_LIST_URL = 'https://api-takumi-static.mihoyo.com/content_v2_user/app/1963de8dc19e461c/getContentList?iPage=1&iPageSize=200&sLangKey=zh-cn&isPreview=0&iChanId=257';
-const VERSION_UPDATE_HOUR = 10;
+// 官方更新说明通常只写「更新时间 HH:MM 开始，预计 N 个小时」；以维护开始 + 预计时长作为「版本更新后」锚点。
+const VERSION_UPDATE_FALLBACK_HOUR = 10;
+const DEFAULT_MAINTENANCE_HOURS = 5;
 const TZ = 'Asia/Shanghai';
 const EVENT_TYPE_RE = /^(?:版本活动|常规活动|常驻活动|网页活动|特殊活动|额外活动|永久活动|周年活动|联动活动)$/;
 
@@ -60,29 +62,54 @@ function validYmd(year: number, month: number, day: number): boolean {
   return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
 }
 
-function versionStartOf(year: number, month: number, day: number): number {
-  return Date.parse(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(VERSION_UPDATE_HOUR).padStart(2, '0')}:00:00+08:00`);
+export interface HsrVersionAnchor {
+  ts: number;
+  note: string;
 }
 
-function updateDateOf(version: string, text: string): number | null {
+function hsrInstant(year: number, month: number, day: number, hour: number, minute: number): number | null {
+  if (!validYmd(year, month, day)) return null;
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+  return Date.parse(`${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+08:00`);
+}
+
+function updateAnchorOf(version: string, text: string): HsrVersionAnchor | null {
   const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const patterns = [
-    /(?:更新时间|更新开始时间)\s*[：:]?\s*(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})\s+\d{1,2}:\d{2}/,
-    new RegExp(`${escaped}\\s*版本的持续时间为\\s*(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})`),
-    new RegExp(`(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})\\s+${escaped}\\s*版本更新后`),
-  ];
-  for (const re of patterns) {
-    const m = re.exec(text);
-    if (!m) continue;
-    const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    if (!validYmd(year, month, day)) continue;
-    return versionStartOf(year, month, day);
+  const notice = /(?:更新时间|更新开始时间)\s*[：:]?\s*(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})\s+(\d{1,2})\s*[:：]\s*(\d{1,2})/.exec(text);
+  if (notice) {
+    const [year, month, day, hour, minute] = [Number(notice[1]), Number(notice[2]), Number(notice[3]), Number(notice[4]), Number(notice[5])];
+    const start = hsrInstant(year, month, day, hour, minute);
+    if (start != null) {
+      const tail = text.slice(notice.index, notice.index + notice[0].length + 80);
+      const dur = /预计(?:需要)?\s*(\d+(?:\.\d+)?)\s*个?小时/.exec(tail);
+      const hours = dur ? Number(dur[1]) : DEFAULT_MAINTENANCE_HOURS;
+      const date = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const hhmm = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+      return {
+        ts: start + hours * 3_600_000,
+        note: dur
+          ? `官方维护 ${date} ${hhmm} 开始 + 预计${hours}小时`
+          : `官方维护 ${date} ${hhmm} 开始 + 默认${hours}小时`,
+      };
+    }
+  }
+  // 退路：带日期的版本标签（`2026/12/23 4.8版本更新后`）；日期明确但缺维护时长时沿用 10:00 锚点。
+  const dated = new RegExp(`(\\d{4})[\\/-](\\d{1,2})[\\/-](\\d{1,2})\\s+${escaped}\\s*版本更新后`).exec(text);
+  if (dated) {
+    const [year, month, day] = [Number(dated[1]), Number(dated[2]), Number(dated[3])];
+    const ts = hsrInstant(year, month, day, VERSION_UPDATE_FALLBACK_HOUR, 0);
+    if (ts != null) {
+      return {
+        ts,
+        note: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${String(VERSION_UPDATE_FALLBACK_HOUR).padStart(2, '0')}:00（日期锚点）`,
+      };
+    }
   }
   return null;
 }
 
 /** 从官方公告提取「X.Y 版本更新后」的起点：优先更新说明/维护预告，其次版本活动跃迁。 */
-export function parseHsrVersionStarts(list: readonly unknown[]): Record<string, number> {
+export function parseHsrVersionStarts(list: readonly unknown[]): Record<string, HsrVersionAnchor> {
   const items = list
     .filter((item): item is { sTitle?: unknown; sIntro?: unknown; sContent?: unknown } => !!item && typeof item === 'object')
     .map((item) => {
@@ -92,17 +119,17 @@ export function parseHsrVersionStarts(list: readonly unknown[]): Record<string, 
       return { title, text, rank };
     })
     .sort((a, b) => a.rank - b.rank);
-  const starts: Record<string, number> = {};
+  const starts: Record<string, HsrVersionAnchor> = {};
   for (const item of items) {
     const vm = /^(\d+\.\d+)\s*版本/.exec(item.title);
     if (!vm || starts[vm[1]] != null) continue;
-    const ts = updateDateOf(vm[1], item.text);
-    if (ts != null) starts[vm[1]] = ts;
+    const anchor = updateAnchorOf(vm[1], item.text);
+    if (anchor != null) starts[vm[1]] = anchor;
   }
   return starts;
 }
 
-export async function fetchHsrVersionStarts(fetchImpl: typeof fetch = fetch): Promise<Record<string, number>> {
+export async function fetchHsrVersionStarts(fetchImpl: typeof fetch = fetch): Promise<Record<string, HsrVersionAnchor>> {
   const response = await fetchImpl(OFFICIAL_LIST_URL, {
     headers: { 'user-agent': 'Mozilla/5.0 (compatible; GachaCenter/0.1)', referer: 'https://sr.mihoyo.com/' },
     signal: AbortSignal.timeout(20_000),
@@ -113,7 +140,7 @@ export async function fetchHsrVersionStarts(fetchImpl: typeof fetch = fetch): Pr
 }
 
 /** BWiki 活动行：起始行（可能是“4.8版本更新后~”）、结束行、标题行、类型行… */
-export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts: Record<string, number> = {}): CollectorItem[] {
+export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts: Record<string, HsrVersionAnchor> = {}): CollectorItem[] {
   const lines = htmlText(html).split('\n').map((line) => line.trim()).filter(Boolean);
   const startRe = /^(?:\d+(?:\.\d+)?版本更新后|\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2})\s*[~～]$/;
   const endRe = /^\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}$/;
@@ -131,11 +158,10 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
     let raw = `${startLine} / ${endLine}`;
     if (versionMatch) {
       const anchor = versionStarts[versionMatch[1]];
-      if (anchor != null && Number.isFinite(anchor)) {
-        startTs = anchor;
+      if (anchor != null && Number.isFinite(anchor.ts)) {
+        startTs = anchor.ts;
         startsConfidence = 'inferred';
-        const anchorDate = new Date(anchor + 8 * 3_600_000).toISOString().slice(0, 10);
-        raw = `${raw}（${versionMatch[1]}版本更新后按官方更新日 ${anchorDate} ${String(VERSION_UPDATE_HOUR).padStart(2, '0')}:00 推算）`;
+        raw = `${raw}（${versionMatch[1]}版本更新后按官方更新公告推算：${anchor.note}）`;
       }
     } else {
       startTs = parseDate(startLine.replace(/[~～]$/, ''));
