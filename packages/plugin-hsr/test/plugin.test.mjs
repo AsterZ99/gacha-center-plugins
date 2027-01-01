@@ -68,15 +68,33 @@ describe('崩坏：星穹铁道 官方插件包', () => {
     assert.equal(oldVersion.category, '版本活动', '版本活动要保留，才能与旧 core 行按同 kind 匹配');
   });
 
-  it('官方更新公告不可用时不阻断 BWiki 活动：版本起点保持 unknown', async () => {
+  it('官方更新公告不可用 → 显式失败（down），不再生成 unknown/待核对行', async () => {
     const wikiOnlyFetch = (url) => {
       if (String(url).includes('getContentList')) return Promise.reject(new Error('official-down'));
       return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
     };
-    const items = await fetchHsrEventItems(wikiOnlyFetch, Date.parse('2026-12-01T00:00:00+08:00'));
-    const versioned = items.find((item) => item.title === '「列车贪吃派对（测试版）」');
-    assert.ok(versioned);
-    assert.equal(versioned.startTs, null);
-    assert.equal(versioned.startsConfidence, 'unknown');
+    await assert.rejects(
+      fetchHsrEventItems(wikiOnlyFetch, Date.parse('2026-12-01T00:00:00+08:00')),
+      /official-down/,
+    );
+  });
+
+  it('官方更新公告缺少维护时长 → 不猜 10:00，直接缺锚点失败', async () => {
+    const noDurationFetch = (url) => {
+      if (String(url).includes('getContentList')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ data: { list: [
+            { sTitle: '4.8版本「来自胶卷的旅客」版本更新说明', sIntro: '', sContent: '■更新时间 2026/12/23 06:00开始，预计5个小时完成。' },
+            { sTitle: '4.7版本「此刻，将群星付之一笑」版本更新说明', sIntro: '', sContent: '■更新时间 2026/11/11 06:00开始。' },
+          ] } }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
+    };
+    await assert.rejects(
+      fetchHsrEventItems(noDurationFetch, Date.parse('2026-12-01T00:00:00+08:00')),
+      /hsr-version-anchor-missing:4\.7/,
+    );
   });
 });
