@@ -120,8 +120,17 @@ export async function fetchHsrVersionStarts(fetchImpl: typeof fetch = fetch): Pr
     signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw new Error(`hsr-official-http-${response.status}`);
-  const body = await response.json() as { data?: { list?: unknown[] } };
-  return parseHsrVersionStarts(body.data?.list ?? []);
+  const body = await response.json() as { retcode?: unknown; message?: unknown; data?: unknown };
+  // HTTP 200 也可能是业务失败/结构异常：必须校验 retcode 与 data.list，不能当成空锚点继续。
+  if (!body || typeof body !== 'object') throw new Error('hsr-official-invalid-response');
+  if (body.retcode !== 0) {
+    throw new Error(`hsr-official-api-${String(body.retcode ?? 'missing')}:${String(body.message ?? '')}`);
+  }
+  const data = body.data as { list?: unknown } | null | undefined;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.list)) {
+    throw new Error('hsr-official-invalid-data');
+  }
+  return parseHsrVersionStarts(data.list);
 }
 
 /** BWiki 活动行：起始行（可能是“4.8版本更新后~”）、结束行、标题行、类型行… */
@@ -130,6 +139,9 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
   const startRe = /^(?:\d+(?:\.\d+)?版本更新后|\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2})\s*[~～]$/;
   const endRe = /^\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}$/;
   const items: CollectorItem[] = [];
+  let versionItemCount = 0;
+  let anchoredVersionCount = 0;
+  const missingVersions = new Set<string>();
   for (let i = 0; i + 3 < lines.length; i++) {
     const startLine = lines[i];
     const endLine = lines[i + 1];
@@ -142,12 +154,15 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
     let startsConfidence: 'exact' | 'inferred' | 'unknown' = 'unknown';
     let raw = `${startLine} / ${endLine}`;
     if (versionMatch) {
+      versionItemCount++;
       const anchor = versionStarts[versionMatch[1]];
       if (anchor == null || !Number.isFinite(anchor.ts)) {
         // 单个版本缺锚点（例如 BWiki 提前录入下一版本）只跳过该版本条目，不拖累当前版本；
-        // 官方接口整体失败仍由 fetchHsrVersionStarts 抛错 → 整侧 down，避免制造待核对重复行。
+        // 若页面上的版本活动全部缺锚点，则说明官方锚点整体不可用 → 抛错让整侧 down。
+        missingVersions.add(versionMatch[1]);
         continue;
       }
+      anchoredVersionCount++;
       startTs = anchor.ts;
       startsConfidence = 'inferred';
       raw = `${raw}（${versionMatch[1]}版本更新后按官方更新公告推算：${anchor.note}）`;
@@ -175,6 +190,9 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
       raw,
       category,
     });
+  }
+  if (versionItemCount > 0 && anchoredVersionCount === 0 && missingVersions.size > 0) {
+    throw new Error(`hsr-version-anchor-unavailable:${[...missingVersions].sort().join(',')}`);
   }
   return items;
 }

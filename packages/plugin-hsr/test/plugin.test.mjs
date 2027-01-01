@@ -13,6 +13,7 @@ const wikiHtml = `<p>活动时间</p><p>4.8版本更新后~</p><p>2027/02/01 05:
 <p>4.7版本更新后~</p><p>2026/12/23 03:59</p><p>「剧场版绒绒号：欢闹厨房」</p><p>「剧场版绒绒号：欢闹厨房」</p><p>版本活动</p>`;
 
 const officialList = {
+  retcode: 0,
   data: {
     list: [
       { sTitle: '4.8版本「来自胶卷的旅客」版本更新说明', sIntro: '', sContent: '■更新时间 2026/12/23 06:00开始，预计5个小时完成。' },
@@ -84,7 +85,7 @@ describe('崩坏：星穹铁道 官方插件包', () => {
       if (String(url).includes('getContentList')) {
         return Promise.resolve({
           ok: true,
-          json: async () => ({ data: { list: [
+          json: async () => ({ retcode: 0, data: { list: [
             { sTitle: '4.8版本「来自胶卷的旅客」版本更新说明', sIntro: '', sContent: '■更新时间 2026/12/23 06:00开始，预计5个小时完成。' },
             { sTitle: '4.7版本「此刻，将群星付之一笑」版本更新说明', sIntro: '', sContent: '■更新时间 2026/11/11 06:00开始。' },
           ] } }),
@@ -96,5 +97,40 @@ describe('崩坏：星穹铁道 官方插件包', () => {
     assert.equal(items.length, 2, '4.8 版本活动 + 12/11 明确日期活动保留；4.7 缺锚点跳过');
     assert.ok(items.some((item) => item.title === '「列车贪吃派对（测试版）」'));
     assert.ok(!items.some((item) => item.title === '「剧场版绒绒号：欢闹厨房」'));
+  });
+  it('官方接口 HTTP 200 但 retcode!==0 / data 非法 → 显式失败（down），不能当空锚点成功', async () => {
+    const businessFailFetch = (url) => {
+      if (String(url).includes('getContentList')) {
+        return Promise.resolve({ ok: true, json: async () => ({ retcode: -1, message: 'temporary failure', data: null }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
+    };
+    await assert.rejects(
+      fetchHsrEventItems(businessFailFetch, Date.parse('2026-12-01T00:00:00+08:00')),
+      /hsr-official-api--1:temporary failure/,
+    );
+    const malformedFetch = (url) => {
+      if (String(url).includes('getContentList')) {
+        return Promise.resolve({ ok: true, json: async () => ({ retcode: 0, data: {} }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
+    };
+    await assert.rejects(
+      fetchHsrEventItems(malformedFetch, Date.parse('2026-12-01T00:00:00+08:00')),
+      /hsr-official-invalid-data/,
+    );
+  });
+
+  it('页面上的版本活动全部缺锚点（即使存在明确日期活动）→ 显式失败，不误报 ok', async () => {
+    const emptyAnchorsFetch = (url) => {
+      if (String(url).includes('getContentList')) {
+        return Promise.resolve({ ok: true, json: async () => ({ retcode: 0, data: { list: [] } }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
+    };
+    await assert.rejects(
+      fetchHsrEventItems(emptyAnchorsFetch, Date.parse('2026-12-01T00:00:00+08:00')),
+      /hsr-version-anchor-unavailable:4\.7,4\.8/,
+    );
   });
 });
