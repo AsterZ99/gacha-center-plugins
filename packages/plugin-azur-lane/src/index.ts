@@ -700,13 +700,21 @@ export function parseHlEventDetail(
   const maint = parseHlMaintenance(text);
   const out: CollectorItem[] = [];
   const seen = new Set<string>();
-  // 「活动时间」为主；同时支持「开放时间」（如「信标·META」挑战），但排除「兑换开放时间」。
-  const re = /(?<!兑换)(?:活动时间|开放时间)/g;
+  // 「活动时间」为主；「开放时间」只在明确的「限时开放/限时开启」活动语境下采用，
+  // 避免把奖励领取、兑换商店、补给商店等开放窗口误当普通活动。
+  const re = /活动时间|开放时间/g;
   let m: RegExpExecArray | null;
   let prevAnchorEnd = 0;
   while ((m = re.exec(text)) !== null) {
     const titleBoundary = prevAnchorEnd;
     prevAnchorEnd = m.index + m[0].length;
+    if (m[0] === '开放时间') {
+      const prefix = text.slice(Math.max(0, m.index - 100), m.index);
+      const boundary = Math.max(prefix.lastIndexOf('。'), prefix.lastIndexOf('；'), prefix.lastIndexOf(';'), prefix.lastIndexOf('\n'));
+      const head = prefix.slice(boundary + 1);
+      if (!/限时开放|限时开启/.test(head)) continue;
+      if (/奖励|领取|兑换|商店|补给|购买|上架|售卖|礼包|换装|皮肤/.test(head)) continue;
+    }
     const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 180).replace(/^[:：\s]+/, '');
     const cut = tail.search(/[；;。\n]/);
     const body = (cut >= 0 ? tail.slice(0, cut) : tail).trim();
