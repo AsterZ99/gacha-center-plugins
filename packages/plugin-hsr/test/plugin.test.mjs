@@ -79,7 +79,7 @@ describe('崩坏：星穹铁道 官方插件包', () => {
     );
   });
 
-  it('官方更新公告缺少维护时长 → 不猜 10:00，直接缺锚点失败', async () => {
+  it('单个版本缺维护时长/锚点 → 只跳过该版本，不拖累当前版本且不猜 10:00', async () => {
     const noDurationFetch = (url) => {
       if (String(url).includes('getContentList')) {
         return Promise.resolve({
@@ -92,9 +92,9 @@ describe('崩坏：星穹铁道 官方插件包', () => {
       }
       return Promise.resolve({ ok: true, json: async () => ({ parse: { text: wikiHtml } }) });
     };
-    await assert.rejects(
-      fetchHsrEventItems(noDurationFetch, Date.parse('2026-12-01T00:00:00+08:00')),
-      /hsr-version-anchor-missing:4\.7/,
-    );
+    const items = await fetchHsrEventItems(noDurationFetch, Date.parse('2026-12-01T00:00:00+08:00'));
+    assert.equal(items.length, 2, '4.8 版本活动 + 12/11 明确日期活动保留；4.7 缺锚点跳过');
+    assert.ok(items.some((item) => item.title === '「列车贪吃派对（测试版）」'));
+    assert.ok(!items.some((item) => item.title === '「剧场版绒绒号：欢闹厨房」'));
   });
 });

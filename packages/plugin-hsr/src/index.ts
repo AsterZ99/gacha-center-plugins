@@ -130,7 +130,6 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
   const startRe = /^(?:\d+(?:\.\d+)?版本更新后|\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2})\s*[~～]$/;
   const endRe = /^\d{4}\/\d{1,2}\/\d{1,2}\s+\d{1,2}:\d{2}$/;
   const items: CollectorItem[] = [];
-  const missingAnchors = new Set<string>();
   for (let i = 0; i + 3 < lines.length; i++) {
     const startLine = lines[i];
     const endLine = lines[i + 1];
@@ -145,7 +144,8 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
     if (versionMatch) {
       const anchor = versionStarts[versionMatch[1]];
       if (anchor == null || !Number.isFinite(anchor.ts)) {
-        missingAnchors.add(versionMatch[1]);
+        // 单个版本缺锚点（例如 BWiki 提前录入下一版本）只跳过该版本条目，不拖累当前版本；
+        // 官方接口整体失败仍由 fetchHsrVersionStarts 抛错 → 整侧 down，避免制造待核对重复行。
         continue;
       }
       startTs = anchor.ts;
@@ -175,9 +175,6 @@ export function parseHsrWikiEvents(html: string, now = Date.now(), versionStarts
       raw,
       category,
     });
-  }
-  if (missingAnchors.size > 0) {
-    throw new Error(`hsr-version-anchor-missing:${[...missingAnchors].sort().join(',')}`);
   }
   return items;
 }
