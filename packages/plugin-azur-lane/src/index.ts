@@ -522,7 +522,8 @@ function hlStartOf(anchor: HlDateAnchor, year: number, maint: HlMaintenance | nu
       const ts = hlTs(year, anchor.month, anchor.day, maint.endHour, maint.endMinute);
       if (ts != null) return { ts, confidence: 'inferred', suffix: relative[1] };
     }
-    return { ts: null, confidence: 'unknown', suffix: relative[1] };
+    // 维护窗口缺失但日期明确：保留日期（00:00）并标 unknown，不丢弃整条排期；开始提醒会因非 exact 自动关闭。
+    return { ts: hlTs(year, anchor.month, anchor.day, 0, 0), confidence: 'unknown', suffix: relative[1] };
   }
   const tm = /^\s*(?:[（(][^）)]*[）)])?\s*(\d{1,2})\s*[:：]\s*(\d{1,2})/.exec(anchor.rest);
   if (tm) {
@@ -531,7 +532,8 @@ function hlStartOf(anchor: HlDateAnchor, year: number, maint: HlMaintenance | nu
       ? { ts: null, confidence: 'unknown', suffix: '' }
       : { ts, confidence: 'exact', suffix: tm[0].trim() };
   }
-  return { ts: null, confidence: 'unknown', suffix: '' };
+  // 只给了开始日期、没有时刻：保留日期并标 unknown（不触发开始提醒），仍可保存排期与结束提醒。
+  return { ts: hlTs(year, anchor.month, anchor.day, 0, 0), confidence: 'unknown', suffix: '' };
 }
 
 function hlEndYear(anchor: HlDateAnchor, startAnchor: HlDateAnchor, startYear: number): number {
@@ -560,7 +562,7 @@ function hlEndOf(anchor: HlDateAnchor, year: number): { ts: number | null; confi
 export interface HlEventWindow {
   startTs: number;
   endTs: number;
-  startsConfidence: 'exact' | 'inferred';
+  startsConfidence: 'exact' | 'inferred' | 'unknown';
   endsConfidence: 'exact' | 'inferred' | 'unknown';
   raw: string;
 }
@@ -590,7 +592,7 @@ export function parseHlWindowText(
   return {
     startTs: start.ts,
     endTs: end.ts,
-    startsConfidence: start.confidence === 'exact' ? 'exact' : 'inferred',
+    startsConfidence: start.confidence,
     endsConfidence: end.confidence,
     raw: `${join(startAnchor.dateText, start.suffix)} ~ ${join(endAnchor.dateText, end.suffix)}`,
   };
@@ -614,11 +616,20 @@ function lastBalancedQuoted(text: string): string | null {
   return last ? text.slice(last.start + 1, last.end - 1) : null;
 }
 
-/** 从当前活动条目前缀提取标题：先按句末/分号截取当前条，再取平衡引号；无引号时做保守清洗。 */
-function hlEventName(text: string, at: number): string {
-  const rawHead = text.slice(Math.max(0, at - 180), at);
-  const punct = Math.max(rawHead.lastIndexOf('。'), rawHead.lastIndexOf('；'), rawHead.lastIndexOf(';'), rawHead.lastIndexOf('\n'));
-  let segment = punct >= 0 ? rawHead.slice(punct + 1) : rawHead;
+/** 从当前活动条目前缀提取标题：先按句末/分号/编号截取当前条，再取平衡引号；无引号时做保守清洗。 */
+function hlEventName(text: string, at: number, prevAnchorEnd = 0): string {
+  const rawHead = text.slice(Math.max(0, at - 180, prevAnchorEnd), at);
+  let cut = -1;
+  for (const re of [/[。；;\n]/g, /(?:^|\s)\d{1,2}[.、．]\s*/g]) {
+    re.lastIndex = 0;
+    let hit: RegExpExecArray | null;
+    while ((hit = re.exec(rawHead)) !== null) {
+      const end = hit.index + hit[0].length;
+      if (end > cut) cut = end;
+      if (hit[0].length === 0) re.lastIndex++;
+    }
+  }
+  let segment = cut >= 0 ? rawHead.slice(cut) : rawHead;
   segment = segment.replace(/^[\s\d一二三四五六七八九十.、]+/, '');
   const quoted = lastBalancedQuoted(segment);
   if (quoted) {
@@ -651,13 +662,16 @@ export function parseHlEventDetail(
   const seen = new Set<string>();
   const re = /活动时间/g;
   let m: RegExpExecArray | null;
+  let prevAnchorEnd = 0;
   while ((m = re.exec(text)) !== null) {
+    const titleBoundary = prevAnchorEnd;
+    prevAnchorEnd = m.index + m[0].length;
     const tail = text.slice(m.index + 4, m.index + 4 + 180).replace(/^[:：\s]+/, '');
     const cut = tail.search(/[；;。\n]/);
     const body = (cut >= 0 ? tail.slice(0, cut) : tail).trim();
     const win = parseHlWindowText(body, postDay.year, maint, postDay);
     if (!win) continue;
-    const title = hlEventName(text, m.index);
+    const title = hlEventName(text, m.index, titleBoundary);
     const key = `${title}|${win.startTs}|${win.endTs}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -737,8 +751,9 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
   if (posts.length === 0) return [];
 
   const cache = hlEventCacheFor(fetchImpl);
-  // 任一选中的维护公告失败都让整侧 down；不得用“部分成功”掩盖来源异常。
-  const parsedByPost = await Promise.all(posts.map(async (post) => {
+  // 选中维护公告的失败语义：最新公告/5xx/网络失败 → 整侧 down；
+  // 仅非最新历史公告的 404/410（确认下架）可跳过，避免长期 404 让当前活动永久 stale。
+  const parsedByPost = await Promise.all(posts.map(async (post, index) => {
     const cacheKey = `${post.id}|${post.sortKey}`;
     const cached = cache.get(cacheKey);
     if (cached && now >= cached.at && now - cached.at < HL_EVENT_CACHE_TTL_MS) {
@@ -748,7 +763,12 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
     try {
       detail = await fetchJson(fetchImpl, `${HL_NEWS_DETAIL_BASE}${post.id}`, HL_NEWS_REFERER);
     } catch (error) {
-      throw new Error(`hl-event-detail-fetch-failed:${post.id}:${(error as Error)?.message ?? String(error)}`);
+      const message = (error as Error)?.message ?? String(error);
+      const status = /http-(\d{3})/.exec(message)?.[1];
+      if (index > 0 && (status === '404' || status === '410')) {
+        return { post, items: [] };
+      }
+      throw new Error(`hl-event-detail-fetch-failed:${post.id}:${message}`);
     }
     const data = detail.data as Record<string, unknown> | undefined;
     if (!data || typeof data.content !== 'string') throw new Error(`hl-event-detail-changed:${post.id}`);
@@ -770,9 +790,9 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
       const titleNorm = (item.title ?? '').replace(/\s+/g, '');
       if (!titleNorm) continue;
       const existing = byTitle.get(titleNorm) ?? [];
-      const overlaps = existing.some((previous) => previous.startTs! < item.endTs! && item.startTs! < previous.endTs!);
-      // 新公告优先：只有与已收录同名窗口重叠时才视为同一期覆盖；不重叠则按不同期各自保留。
-      if (overlaps) continue;
+      // 同一开始时刻 = 可确认的同一期改期（新公告已先处理，旧端直接跳过）；
+      // 起止不同但重叠 = 无法确认是否同一期 → 两份都保留，由核心按身份核对处理。
+      if (existing.some((previous) => previous.startTs === item.startTs)) continue;
       existing.push(item);
       byTitle.set(titleNorm, existing);
       items.push(item);
