@@ -8,7 +8,7 @@ package intentionally changes, then update the core lockfile).
 | # | Package | Version | Tarball | sha256 |
 | --- | --- | --- | --- | --- |
 | 1 | `@gacha-center/plugin-arknights` | `0.1.0-phase1` | `gacha-center-plugin-arknights-0.1.0-phase1.tgz` | `1627d98ee24870e9fcdc443990508625a07c1861d960c14c9a18ce5516bd8d9d` |
-| 2 | `@gacha-center/plugin-azur-lane` | `0.1.0-phase1g` | `gacha-center-plugin-azur-lane-0.1.0-phase1g.tgz` | `062413f753a61fc72c587f29471cc4e6b5aa42bb43ea7ee752576051c7cb0023` |
+| 2 | `@gacha-center/plugin-azur-lane` | `0.1.0-phase1h` | `gacha-center-plugin-azur-lane-0.1.0-phase1h.tgz` | `f33d993c76a972ed2dc789bee8a91773fb45e2a65345f0043767afd7a001c954` |
 | 3 | `@gacha-center/plugin-ba` | `0.1.0-phase1` | `gacha-center-plugin-ba-0.1.0-phase1.tgz` | `93d3d598926ed9dc66cad3e05010fcc374956c5ae3ee6592d0dfc12a4ca4d561` |
 | 4 | `@gacha-center/plugin-bandori` | `0.1.0-phase1` | `gacha-center-plugin-bandori-0.1.0-phase1.tgz` | `2a20ccd6657377a282a63a7af8bc4338509b540aa30cc80e159c3410eac952f5` |
 | 5 | `@gacha-center/plugin-bh2` | `0.1.0-phase1` | `gacha-center-plugin-bh2-0.1.0-phase1.tgz` | `6d5357c8c568af5aa9ed74dfcdfe27d384e652bed1c116d5cdc25e4eccd33974` |
@@ -30,7 +30,7 @@ package intentionally changes, then update the core lockfile).
 | 21 | `@gacha-center/plugin-gf2` | `0.1.0-phase1` | `gacha-center-plugin-gf2-0.1.0-phase1.tgz` | `2f21f01ca4d9c7ee5b353347d93df394132a157b098b395c4448a23c79ed916b` |
 | 22 | `@gacha-center/plugin-gwdz` | `0.1.0-phase1` | `gacha-center-plugin-gwdz-0.1.0-phase1.tgz` | `0588fb4f7852d94f43155328288478dd266b6c52f21aea9411b445379aa052b4` |
 | 23 | `@gacha-center/plugin-hlr` | `0.1.0-phase1` | `gacha-center-plugin-hlr-0.1.0-phase1.tgz` | `c2c37ecb24003dacc7a4f4b13dcc58cc19a7d9b96739cc9a8b9e4d3ed264e79d` |
-| 24 | `@gacha-center/plugin-hsr` | `0.1.0-phase1f` | `gacha-center-plugin-hsr-0.1.0-phase1f.tgz` | `c30cdeddbca2d87319ecd5bb9840ba72c1a0f0bf2ba654cc9240307ed8a81ef1` |
+| 24 | `@gacha-center/plugin-hsr` | `0.1.0-phase1g` | `gacha-center-plugin-hsr-0.1.0-phase1g.tgz` | `b31b99906da56715c5a971354c16fba309fda091641ce3ca9a7110ec2b6944a7` |
 | 25 | `@gacha-center/plugin-kancolle` | `0.1.0-phase1` | `gacha-center-plugin-kancolle-0.1.0-phase1.tgz` | `8e28b0893f793c6685f4e3421479b734de29092a3e9bc53bd4917753c2259b61` |
 | 26 | `@gacha-center/plugin-kedr` | `0.1.0-phase1` | `gacha-center-plugin-kedr-0.1.0-phase1.tgz` | `c684758b03ec94dac0ae97e61dc65fb3572ddff3baeab6f09d235171eda02fd0` |
 | 27 | `@gacha-center/plugin-millisita` | `0.1.0-phase1` | `gacha-center-plugin-millisita-0.1.0-phase1.tgz` | `e53c73b566af697454fe8796e28f136736496a348112d3d7f22af78f0e8eb62c` |

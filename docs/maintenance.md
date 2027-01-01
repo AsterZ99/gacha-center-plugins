@@ -45,7 +45,7 @@ node scripts/pack-official.mjs --clean
 ## 版本与兼容性
 
 - `packages/*/package.json` 的 `version`（当前 `0.1.0-phase1`，`plugin-azur-lane`
-  为 `0.1.0-phase1g`，`plugin-hsr` 为 `0.1.0-phase1f`）与 `peerDependencies["@gacha-center/plugin-sdk"]` 由维护者
+  为 `0.1.0-phase1h`，`plugin-hsr` 为 `0.1.0-phase1g`）与 `peerDependencies["@gacha-center/plugin-sdk"]` 由维护者
   统一决定，**不要顺手升级**。
 - 主题资源路径（`assets/game-icons/*`、`assets/game-themes/*`）与 `theme.iconUrl`
   / `theme.backgroundUrl` 是核心的接口；改名或改目录必须同步核心，否则属于破坏性变更。
