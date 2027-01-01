@@ -42,6 +42,7 @@ export const plugin: GamePlugin = {
       "serverId": "hl",
       "kind": "gacha",
       "trust": "community",
+      "dateOnly": true,
       "label": "BWiki 限时建造存档",
       "url": "https://wiki.biligame.com/blhx/api.php?action=parse&prop=wikitext&page=%E5%BB%BA%E9%80%A0%E6%A8%A1%E6%8B%9F%E5%99%A8%2F%E9%99%90%E6%97%B6%E5%BB%BA%E9%80%A0%2F%E5%AD%98%E6%A1%A3%E5%8C%BA&format=json&formatversion=2",
       "collector": {
@@ -236,8 +237,24 @@ async function fetchJson(
     headers: { 'user-agent': 'Mozilla/5.0 (compatible; GachaCenter/0.1)', referer },
     signal: AbortSignal.timeout(20_000),
   });
-  if (!res.ok) throw new Error(`hl-gacha-http-${res.status}`);
+  if (!res.ok) {
+    const error = new Error(`hl-gacha-http-${res.status}`) as Error & { status?: number; code?: string };
+    error.status = res.status;
+    error.code = `http_${res.status}`;
+    throw error;
+  }
   return await res.json() as Json;
+}
+
+/** 统一读取 HTTP 状态：兼容直接 Response 抛出的 status/code 与生产 transport 的结构化错误码/文案。 */
+function hlHttpStatusOf(error: unknown): number | null {
+  const e = error as { status?: unknown; code?: unknown; message?: unknown };
+  if (typeof e?.status === 'number' && Number.isFinite(e.status)) return e.status;
+  const code = typeof e?.code === 'string' ? e.code : '';
+  const cm = /^http_(\d{3})$/.exec(code);
+  if (cm) return Number(cm[1]);
+  const mm = /\bHTTP\s+(\d{3})\b/i.exec(String(e?.message ?? ''));
+  return mm ? Number(mm[1]) : null;
 }
 
 function localMs(date: string, time = '00:00:00'): number | null {
@@ -332,8 +349,9 @@ export function parseHlEventPage(wikitext: string, pageTitle: string, now = Date
     show: names.join('、'),
     startTs,
     endTs,
-    startsConfidence: 'exact',
-    endsConfidence: 'exact',
+    // 来源声明 dateOnly=true（BWiki 存档/专题只作为日期级卡池）：回退路径也不得标 exact 触发精确提醒。
+    startsConfidence: 'unknown',
+    endsConfidence: 'unknown',
     tz: TZ,
     raw: `${timer[1]} ~ ${timer[2]}`,
     category: '限时建造',
@@ -631,6 +649,28 @@ function hlEventName(text: string, at: number, prevAnchorEnd = 0): string {
   }
   let segment = cut >= 0 ? rawHead.slice(cut) : rawHead;
   segment = segment.replace(/^[\s\d一二三四五六七八九十.、]+/, '');
+  // 条目内出现多个「…」（如「信标·META」限时开放「可怖·META」挑战）时保留整句，避免只取最后一个引号名。
+  let quoteCount = 0;
+  let quoteDepth = 0;
+  for (const ch of segment) {
+    if (ch === '「') {
+      if (quoteDepth === 0) quoteCount++;
+      quoteDepth++;
+    } else if (ch === '」' && quoteDepth > 0) {
+      quoteDepth--;
+    }
+  }
+  if (quoteCount >= 2) {
+    const full = segment
+      .replace(/^[◆◇■●※\s]+/, '')
+      .replace(/[◆◇■●※（(【[\s]+$/, '')
+      .replace(/[，,：:]\s*$/, '')
+      .replace(/「\s+/g, '「')
+      .replace(/\s+」/g, '」')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (full) return full.slice(0, 60);
+  }
   const quoted = lastBalancedQuoted(segment);
   if (quoted) {
     const name = quoted.replace(/\s+/g, ' ').trim();
@@ -660,13 +700,14 @@ export function parseHlEventDetail(
   const maint = parseHlMaintenance(text);
   const out: CollectorItem[] = [];
   const seen = new Set<string>();
-  const re = /活动时间/g;
+  // 「活动时间」为主；同时支持「开放时间」（如「信标·META」挑战），但排除「兑换开放时间」。
+  const re = /(?<!兑换)(?:活动时间|开放时间)/g;
   let m: RegExpExecArray | null;
   let prevAnchorEnd = 0;
   while ((m = re.exec(text)) !== null) {
     const titleBoundary = prevAnchorEnd;
     prevAnchorEnd = m.index + m[0].length;
-    const tail = text.slice(m.index + 4, m.index + 4 + 180).replace(/^[:：\s]+/, '');
+    const tail = text.slice(m.index + m[0].length, m.index + m[0].length + 180).replace(/^[:：\s]+/, '');
     const cut = tail.search(/[；;。\n]/);
     const body = (cut >= 0 ? tail.slice(0, cut) : tail).trim();
     const win = parseHlWindowText(body, postDay.year, maint, postDay);
@@ -764,8 +805,8 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
       detail = await fetchJson(fetchImpl, `${HL_NEWS_DETAIL_BASE}${post.id}`, HL_NEWS_REFERER);
     } catch (error) {
       const message = (error as Error)?.message ?? String(error);
-      const status = /http-(\d{3})/.exec(message)?.[1];
-      if (index > 0 && (status === '404' || status === '410')) {
+      const status = hlHttpStatusOf(error);
+      if (index > 0 && (status === 404 || status === 410)) {
         return { post, items: [] };
       }
       throw new Error(`hl-event-detail-fetch-failed:${post.id}:${message}`);
@@ -790,9 +831,9 @@ export async function fetchHlEventItems(fetchImpl: typeof fetch = fetch, now = D
       const titleNorm = (item.title ?? '').replace(/\s+/g, '');
       if (!titleNorm) continue;
       const existing = byTitle.get(titleNorm) ?? [];
-      // 同一开始时刻 = 可确认的同一期改期（新公告已先处理，旧端直接跳过）；
-      // 起止不同但重叠 = 无法确认是否同一期 → 两份都保留，由核心按身份核对处理。
-      if (existing.some((previous) => previous.startTs === item.startTs)) continue;
+      // 只有起止完全相同才是同一份窗口的重复（保留新公告）；同起点不同终点也可能是不同期，
+      // 两份都保留，由核心按同批重叠歧义进入身份核对。
+      if (existing.some((previous) => previous.startTs === item.startTs && previous.endTs === item.endTs)) continue;
       existing.push(item);
       byTitle.set(titleNorm, existing);
       items.push(item);

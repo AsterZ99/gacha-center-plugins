@@ -24,6 +24,7 @@ describe('plugin-azur-lane 官方包', () => {
     const gacha = pluginModule.plugin.sources.find((s) => s.id === 'hl:gacha');
     assert.equal(gacha.collector.kind, 'custom');
     assert.equal(gacha.collector.ref, 'hl-gacha-override');
+    assert.equal(gacha.dateOnly, true, 'BWiki 卡池来源必须声明 dateOnly');
     const event = pluginModule.plugin.sources.find((s) => s.id === 'hl:event');
     assert.equal(event.collector.kind, 'custom');
     assert.equal(event.collector.ref, 'hl-event-override');
@@ -79,6 +80,8 @@ describe('plugin-azur-lane 官方包', () => {
     assert.equal(items[0].title, '限时建造：致我的主角');
     assert.equal(items[0].startTs, Date.parse('2026-12-16T16:00:00+08:00'));
     assert.equal(items[0].endTs, Date.parse('2027-01-07T23:59:00+08:00'));
+    assert.equal(items[0].startsConfidence, 'unknown', 'dateOnly 来源不得标 exact');
+    assert.equal(items[0].endsConfidence, 'unknown', 'dateOnly 来源不得标 exact');
     assert.ok(requested.some((u) => u.includes('rclimit=500')), '最近变更必须放宽到 500 条');
     assert.ok(requested.some((u) => decodeURIComponent(u).includes('旧活动')), '应先尝试最近编辑的旧专题，但不得返回过期卡池');
   });
@@ -98,6 +101,8 @@ describe('plugin-azur-lane 官方包', () => {
         10.开启限时复刻活动「限界挑战：摩羯座」，活动时间2027年1月1日00:00~2027年1月31日23:59
         11.开启限时活动「跨年活动」，活动时间1月1日00:00~1月10日23:59；
         12.开启限时活动「仅日期开始」，活动时间2026年12月24日~2027年1月5日23:59；
+        13.「信标·META」限时开放「可怖·META」挑战，开放时间2026年12月24日维护后~2027年3月11日维护；
+        14.兑换开放时间：2026年12月24日维护后~2027年1月13日23:59；
         指挥官等级达到80级以后可进行「限界挑战」挑战。`,
       201: `亲爱的指挥官：司令部将于12月16日10:00~16:00对以下港区进行改造建设。一、内容新增
         9.开启限时活动「出发！旅行车队」，活动时间2026年12月16日维护后~2027年1月7日维护 12月22日每日00:00开放一回新游戏，总计7回，活动期间完成任务可获得奖励。
@@ -113,7 +118,7 @@ describe('plugin-azur-lane 官方包', () => {
     };
     const items = await fetchHlEventItems(fetchImpl, now);
     const byTitle = new Map(items.map((item) => [item.title, item]));
-    assert.deepEqual([...byTitle.keys()].sort(), ['JUUs动态', '世界巡游', '冬日贺卡与心愿', '出发！旅行车队', '限界挑战：摩羯座', '仅日期结束', '跨年活动', '仅日期开始'].sort(), '同名 JUUs 只保留新公告；已结束的铃音寄语不返回');
+    assert.deepEqual([...byTitle.keys()].sort(), ['JUUs动态', '世界巡游', '冬日贺卡与心愿', '出发！旅行车队', '限界挑战：摩羯座', '仅日期结束', '跨年活动', '仅日期开始', '「信标·META」限时开放「可怖·META」挑战'].sort(), '同名 JUUs 只保留新公告；兑换开放时间不得当成活动');
     assert.equal(byTitle.get('JUUs动态').endTs, Date.parse('2027-01-08T10:00:00+08:00'));
     assert.equal(byTitle.get('冬日贺卡与心愿').startTs, Date.parse('2026-12-24T16:00:00+08:00'));
     assert.equal(byTitle.get('冬日贺卡与心愿').startsConfidence, 'inferred');
@@ -136,6 +141,10 @@ describe('plugin-azur-lane 官方包', () => {
     assert.equal(dateOnlyStart.startTs, Date.parse('2026-12-24T00:00:00+08:00'));
     assert.equal(dateOnlyStart.startsConfidence, 'unknown', '缺开始时刻仍保存排期，但不触发开始提醒');
     assert.equal(dateOnlyStart.endTs, Date.parse('2027-01-05T23:59:00+08:00'));
+    const beacon = byTitle.get('「信标·META」限时开放「可怖·META」挑战');
+    assert.ok(beacon, '「开放时间」关键词的活动必须被采集');
+    assert.equal(beacon.startTs, Date.parse('2026-12-24T16:00:00+08:00'));
+    assert.equal(beacon.endTs, Date.parse('2027-03-11T10:00:00+08:00'));
   });
 
   it('官网公告标题：嵌套引号不被截断，无引号活动不沿用上一条标题', async () => {
@@ -193,7 +202,7 @@ describe('plugin-azur-lane 官方包', () => {
         4.开启限时活动「同名改期」，活动时间2027年2月1日00:00~2027年2月25日23:59；`,
       601: `司令部将于1月15日10:00~16:00进行改造建设。
         1.开启限时活动「同名活动」，活动时间2027年1月15日00:00~2027年2月20日23:59；
-        2.开启限时活动「同名改期」，活动时间2027年2月1日00:00~2027年2月10日23:59；`,
+        2.开启限时活动「同名改期」，活动时间2027年2月1日00:00~2027年2月20日23:59；`,
     };
     const fetchImpl = (url) => {
       const u = String(url);
@@ -211,8 +220,11 @@ describe('plugin-azur-lane 官方包', () => {
     ]);
     assert.equal(items.filter((item) => item.title === '将来活动').length, 1);
     const rescheduled = items.filter((item) => item.title === '同名改期');
-    assert.equal(rescheduled.length, 1, '同一开始时刻的新公告是确认改期，覆盖旧窗口');
-    assert.equal(rescheduled[0].endTs, Date.parse('2027-02-25T23:59:00+08:00'));
+    assert.equal(rescheduled.length, 2, '同起点不同终点也缺少改期证据，两份都保留并交由核心核对');
+    assert.deepEqual(rescheduled.map((item) => item.endTs).sort(), [
+      Date.parse('2027-02-20T23:59:00+08:00'),
+      Date.parse('2027-02-25T23:59:00+08:00'),
+    ]);
   });
 
   it('同名长档活动不被较短重叠窗口覆盖（世界巡游 12/1-1/31 与 12/24-12/30 都保留）', async () => {
